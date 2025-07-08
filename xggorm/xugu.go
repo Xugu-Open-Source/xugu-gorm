@@ -1,4 +1,4 @@
-package xggorm 
+package xggorm
 
 import (
 	"database/sql"
@@ -8,8 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	_ "gitee.com/XuguDB/go-xugu-driver"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/callbacks"
@@ -25,16 +23,16 @@ const (
 )
 
 type Config struct {
-	DriverName                    string
-	ServerVersion                 string
-	DSN                           string
-	Conn                          gorm.ConnPool
-	DefaultStringSize             uint
-	DefaultDatetimePrecision      *int
-	DisableWithReturning          bool
-	DisableDatetimePrecision      bool
-	DontSupportRenameIndex        bool
-	DontSupportRenameColumn       bool
+	DriverName               string
+	ServerVersion            string
+	DSN                      string
+	Conn                     gorm.ConnPool
+	DefaultStringSize        uint
+	DefaultDatetimePrecision *int
+	DisableWithReturning     bool
+	DisableDatetimePrecision bool
+	DontSupportRenameIndex   bool
+	DontSupportRenameColumn  bool
 }
 
 type Dialector struct {
@@ -90,7 +88,7 @@ func (dialector Dialector) Apply(config *gorm.Config) error {
 
 func (dialector Dialector) Initialize(db *gorm.DB) (err error) {
 	if dialector.DriverName == "" {
-		Dialector.DriverName = "go-xugu-driver"
+		dialector.DriverName = "go-xugu-driver"
 	}
 
 	if dialector.DefaultDatetimePrecision == nil {
@@ -131,7 +129,6 @@ func (dialector Dialector) Initialize(db *gorm.DB) (err error) {
 			callbackConfig.DeleteClauses = append(callbackConfig.DeleteClauses, "RETURNING")
 		}
 	}
-
 
 	callbacks.RegisterDefaultCallbacks(db, callbackConfig)
 
@@ -205,7 +202,6 @@ func (dialector Dialector) ClauseBuilders() map[string]clause.ClauseBuilder {
 		},
 	}
 
-
 	return clauseBuilders
 }
 
@@ -217,8 +213,8 @@ func (dialector Dialector) Migrator(db *gorm.DB) gorm.Migrator {
 	return Migrator{
 		Migrator: migrator.Migrator{
 			Config: migrator.Config{
-				DB:        db,
-				Dialector: dialector,
+				DB:                          db,
+				Dialector:                   dialector,
 				CreateIndexAfterCreateTable: true,
 			},
 		},
@@ -282,11 +278,9 @@ type localTimeInterface interface {
 	In(loc *time.Location) time.Time
 }
 
-
 func (dialector Dialector) Explain(sql string, vars ...interface{}) string {
 	return logger.ExplainSQL(sql, nil, `'`, vars...)
 }
-
 
 func (dialector Dialector) DataTypeOf(field *schema.Field) string {
 	switch field.DataType {
@@ -405,11 +399,11 @@ func (dialector Dialector) getSchemaIntAndUnitType(field *schema.Field) string {
 		if field.DataType == schema.Uint {
 		}
 		if field.AutoIncrement {
-			parts := strings.Split(field.StructField.Tag.Get("gorm"),"AUTO_INCREMENT")
-			if len(parts) >= 2  {
-				values := strings.Split(parts[1],";")[0]
+			parts := strings.Split(field.StructField.Tag.Get("gorm"), "AUTO_INCREMENT")
+			if len(parts) >= 2 {
+				values := strings.Split(parts[1], ";")[0]
 				sqlType += " identity(" + values[1:] + ",1)"
-    			} else {
+			} else {
 				sqlType += " identity"
 			}
 		}
