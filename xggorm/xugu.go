@@ -61,7 +61,7 @@ func New(config Config) gorm.Dialector {
 }
 
 func (dialector Dialector) Name() string {
-	return "go-xugu-driver"
+	return "xugu"
 }
 
 // NowFunc return now func
@@ -88,7 +88,7 @@ func (dialector Dialector) Apply(config *gorm.Config) error {
 
 func (dialector Dialector) Initialize(db *gorm.DB) (err error) {
 	if dialector.DriverName == "" {
-		dialector.DriverName = "go-xugu-driver"
+		dialector.DriverName = "xugu"
 	}
 
 	if dialector.DefaultDatetimePrecision == nil {
