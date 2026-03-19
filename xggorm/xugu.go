@@ -41,7 +41,7 @@ type Dialector struct {
 
 var (
 	// CreateClauses create clauses
-	CreateClauses = []string{"INSERT", "VALUES", "ON CONFLICT"}
+	CreateClauses = []string{"INSERT", "VALUES"}
 	// QueryClauses query clauses
 	QueryClauses = []string{}
 	// UpdateClauses update clauses
@@ -131,6 +131,7 @@ func (dialector Dialector) Initialize(db *gorm.DB) (err error) {
 	}
 
 	callbacks.RegisterDefaultCallbacks(db, callbackConfig)
+	db.Callback().Create().Replace("gorm:create", dialector.createWithMerge(callbackConfig))
 
 	for k, v := range dialector.ClauseBuilders() {
 		db.ClauseBuilders[k] = v
@@ -150,48 +151,10 @@ const (
 func (dialector Dialector) ClauseBuilders() map[string]clause.ClauseBuilder {
 	clauseBuilders := map[string]clause.ClauseBuilder{
 		ClauseOnConflict: func(c clause.Clause, builder clause.Builder) {
-			onConflict, ok := c.Expression.(clause.OnConflict)
-			if !ok {
-				c.Build(builder)
-				return
-			}
-
-			builder.WriteString("ON DUPLICATE KEY UPDATE ")
-			if len(onConflict.DoUpdates) == 0 {
-				if s := builder.(*gorm.Statement).Schema; s != nil {
-					var column clause.Column
-					onConflict.DoNothing = false
-
-					if s.PrioritizedPrimaryField != nil {
-						column = clause.Column{Name: s.PrioritizedPrimaryField.DBName}
-					} else if len(s.DBNames) > 0 {
-						column = clause.Column{Name: s.DBNames[0]}
-					}
-
-					if column.Name != "" {
-						onConflict.DoUpdates = []clause.Assignment{{Column: column, Value: column}}
-					}
-
-					builder.(*gorm.Statement).AddClause(onConflict)
-				}
-			}
-
-			for idx, assignment := range onConflict.DoUpdates {
-				if idx > 0 {
-					builder.WriteByte(',')
-				}
-
-				builder.WriteQuoted(assignment.Column)
-				builder.WriteByte('=')
-				if column, ok := assignment.Value.(clause.Column); ok && column.Table == "excluded" {
-					column.Table = ""
-					builder.WriteString("VALUES(")
-					builder.WriteQuoted(column)
-					builder.WriteByte(')')
-				} else {
-					builder.AddVar(builder, assignment.Value)
-				}
-			}
+			// xugu does not support ON CONFLICT/ON DUPLICATE syntax.
+			// Upsert is implemented in create callback via MERGE INTO.
+			_ = c
+			_ = builder
 		},
 		ClauseValues: func(c clause.Clause, builder clause.Builder) {
 			if values, ok := c.Expression.(clause.Values); ok && len(values.Columns) == 0 {
@@ -203,6 +166,155 @@ func (dialector Dialector) ClauseBuilders() map[string]clause.ClauseBuilder {
 	}
 
 	return clauseBuilders
+}
+
+func (dialector Dialector) createWithMerge(config *callbacks.Config) func(db *gorm.DB) {
+	defaultCreate := callbacks.Create(config)
+	return func(db *gorm.DB) {
+		if db.Error != nil {
+			return
+		}
+
+		c, ok := db.Statement.Clauses[ClauseOnConflict]
+		if !ok {
+			defaultCreate(db)
+			return
+		}
+
+		onConflict, ok := c.Expression.(clause.OnConflict)
+		if !ok {
+			defaultCreate(db)
+			return
+		}
+
+		values := callbacks.ConvertToCreateValues(db.Statement)
+		if db.Error != nil {
+			return
+		}
+
+		db.Statement.SQL.Reset()
+		db.Statement.Vars = nil
+		if err := dialector.buildMergeIntoSQL(db.Statement, values, onConflict); err != nil {
+			db.AddError(err)
+			return
+		}
+
+		result, err := db.Statement.ConnPool.ExecContext(
+			db.Statement.Context, db.Statement.SQL.String(), db.Statement.Vars...,
+		)
+		if err != nil {
+			db.AddError(err)
+			return
+		}
+
+		db.RowsAffected, _ = result.RowsAffected()
+		if db.Statement.Result != nil {
+			db.Statement.Result.Result = result
+			db.Statement.Result.RowsAffected = db.RowsAffected
+		}
+	}
+}
+
+func (dialector Dialector) buildMergeIntoSQL(
+	stmt *gorm.Statement,
+	values clause.Values,
+	onConflict clause.OnConflict,
+) error {
+	if len(values.Columns) == 0 || len(values.Values) == 0 {
+		return gorm.ErrInvalidData
+	}
+
+	conflictColumns := onConflict.Columns
+	if len(conflictColumns) == 0 && stmt.Schema != nil {
+		for _, field := range stmt.Schema.PrimaryFields {
+			conflictColumns = append(conflictColumns, clause.Column{Name: field.DBName})
+		}
+	}
+	if len(conflictColumns) == 0 {
+		return fmt.Errorf("xugu merge requires conflict columns")
+	}
+
+	assignments := onConflict.DoUpdates
+	if !onConflict.DoNothing && len(assignments) == 0 {
+		var column clause.Column
+		if stmt.Schema != nil && stmt.Schema.PrioritizedPrimaryField != nil {
+			column = clause.Column{Name: stmt.Schema.PrioritizedPrimaryField.DBName}
+		} else if len(values.Columns) > 0 {
+			column = values.Columns[0]
+		}
+		if column.Name != "" {
+			assignments = []clause.Assignment{{Column: column, Value: clause.Column{Table: "S", Name: column.Name}}}
+		}
+	}
+
+	stmt.SQL.WriteString("MERGE INTO ")
+	stmt.SQL.WriteString(stmt.Quote(clause.Table{Name: stmt.Table}))
+	stmt.SQL.WriteString(" T USING (")
+
+	for rowIdx, rowValues := range values.Values {
+		if rowIdx > 0 {
+			stmt.SQL.WriteString(" UNION ALL ")
+		}
+		stmt.SQL.WriteString("SELECT ")
+		for colIdx, col := range values.Columns {
+			if colIdx > 0 {
+				stmt.SQL.WriteString(", ")
+			}
+			stmt.AddVar(&stmt.SQL, rowValues[colIdx])
+			stmt.SQL.WriteString(" AS ")
+			stmt.SQL.WriteString(stmt.Quote(clause.Column{Name: col.Name}))
+		}
+		stmt.SQL.WriteString(" FROM DUAL")
+	}
+
+	stmt.SQL.WriteString(") S ON (")
+	for idx, col := range conflictColumns {
+		if idx > 0 {
+			stmt.SQL.WriteString(" AND ")
+		}
+		stmt.SQL.WriteString(stmt.Quote(clause.Column{Table: "T", Name: col.Name}))
+		stmt.SQL.WriteString(" = ")
+		stmt.SQL.WriteString(stmt.Quote(clause.Column{Table: "S", Name: col.Name}))
+	}
+	stmt.SQL.WriteString(")")
+
+	if !onConflict.DoNothing && len(assignments) > 0 {
+		stmt.SQL.WriteString(" WHEN MATCHED THEN UPDATE SET ")
+		for idx, assignment := range assignments {
+			if idx > 0 {
+				stmt.SQL.WriteString(", ")
+			}
+			stmt.SQL.WriteString(stmt.Quote(clause.Column{Table: "T", Name: assignment.Column.Name}))
+			stmt.SQL.WriteString(" = ")
+			if col, ok := assignment.Value.(clause.Column); ok {
+				if col.Table == "excluded" || col.Table == "" {
+					stmt.SQL.WriteString(stmt.Quote(clause.Column{Table: "S", Name: col.Name}))
+				} else {
+					stmt.SQL.WriteString(stmt.Quote(col))
+				}
+			} else {
+				stmt.AddVar(&stmt.SQL, assignment.Value)
+			}
+		}
+	}
+
+	stmt.SQL.WriteString(" WHEN NOT MATCHED THEN INSERT (")
+	for idx, col := range values.Columns {
+		if idx > 0 {
+			stmt.SQL.WriteString(",")
+		}
+		stmt.SQL.WriteString(stmt.Quote(clause.Column{Name: col.Name}))
+	}
+	stmt.SQL.WriteString(") VALUES (")
+	for idx, col := range values.Columns {
+		if idx > 0 {
+			stmt.SQL.WriteString(",")
+		}
+		stmt.SQL.WriteString(stmt.Quote(clause.Column{Table: "S", Name: col.Name}))
+	}
+	stmt.SQL.WriteString(")")
+
+	return nil
 }
 
 func (dialector Dialector) DefaultValueOf(field *schema.Field) clause.Expression {
