@@ -208,10 +208,6 @@ func (dialector Dialector) createWithMerge(config *callbacks.Config) func(db *go
 		}
 
 		db.RowsAffected, _ = result.RowsAffected()
-		if db.Statement.Result != nil {
-			db.Statement.Result.Result = result
-			db.Statement.Result.RowsAffected = db.RowsAffected
-		}
 	}
 }
 
