@@ -1,5 +1,7 @@
 package xggorm
 
+// 单元测试无 build tag，与 gorm.io/gorm 次版本无关。集成测试见 TESTING.md。
+
 import (
 	"bytes"
 	"context"

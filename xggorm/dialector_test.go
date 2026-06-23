@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/gorm/schema"
 )
 
 func TestOpenAndName(t *testing.T) {
@@ -80,4 +81,36 @@ func TestExplain(t *testing.T) {
 	d := newTestDialector()
 	sql := d.Explain("SELECT * FROM users WHERE id = ?", 1)
 	assert.True(t, strings.Contains(sql, "SELECT"))
+}
+
+func TestDefaultValueOf(t *testing.T) {
+	d := newTestDialector()
+	expr := d.DefaultValueOf(&schema.Field{})
+	cl, ok := expr.(clause.Expr)
+	require.True(t, ok)
+	assert.Equal(t, "DEFAULT", cl.SQL)
+}
+
+func TestQuoteTo_BacktickAndDot(t *testing.T) {
+	d := newTestDialector()
+
+	var col bytes.Buffer
+	d.QuoteTo(&col, "user_name")
+	assert.Equal(t, "`user_name`", col.String())
+
+	var dotted bytes.Buffer
+	d.QuoteTo(&dotted, "SYSTEM.users")
+	assert.Equal(t, "`SYSTEM`.`users`", dotted.String())
+
+	var escaped bytes.Buffer
+	d.QuoteTo(&escaped, "a``b")
+	assert.Equal(t, "`a``b`", escaped.String())
+}
+
+func TestCheckVersion_EdgeCases(t *testing.T) {
+	assert.True(t, checkVersion("1.25.12", "1.25.0"))
+	assert.True(t, checkVersion("2.0.0", "1.9.9"))
+	assert.False(t, checkVersion("1.25.0", "1.25.12"))
+	assert.False(t, checkVersion("1.20.0-beta", "1.20.0"))
+	assert.True(t, checkVersion("1.20.1", "1.20.0"))
 }

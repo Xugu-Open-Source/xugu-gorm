@@ -163,3 +163,55 @@ func TestIntegration_UpdateColumn(t *testing.T) {
 	require.NoError(t, db.First(&found, article.ID).Error)
 	assert.Equal(t, 99, found.Views)
 }
+
+func TestIntegration_ScanStruct(t *testing.T) {
+	db := openTestDB(t)
+	setupTable(t, db, &integrationUser{})
+
+	user := integrationUser{
+		Name: "scan", Email: "scan-" + uniqueSuffix() + "@example.com", Age: 7, Active: true, Score: 7,
+	}
+	require.NoError(t, db.Create(&user).Error)
+
+	var row struct {
+		ID   int64
+		Name string
+	}
+	require.NoError(t, db.Raw("SELECT id, name FROM xggorm_it_users WHERE id = ?", user.ID).Scan(&row).Error)
+	assert.Equal(t, user.ID, row.ID)
+	assert.Equal(t, "scan", row.Name)
+}
+
+func TestIntegration_CountDistinct(t *testing.T) {
+	db := openTestDB(t)
+	setupTable(t, db, &integrationUser{})
+
+	require.NoError(t, db.Create(&integrationUser{
+		Name: "d1", Email: "d1-" + uniqueSuffix() + "@example.com", Age: 1, Active: true, Score: 1,
+	}).Error)
+	require.NoError(t, db.Create(&integrationUser{
+		Name: "d2", Email: "d2-" + uniqueSuffix() + "@example.com", Age: 1, Active: true, Score: 1,
+	}).Error)
+
+	var count int64
+	require.NoError(t, db.Model(&integrationUser{}).Distinct("age").Count(&count).Error)
+	assert.GreaterOrEqual(t, count, int64(1))
+}
+
+func TestIntegration_UpdateColumns(t *testing.T) {
+	db := openTestDB(t)
+	setupTable(t, db, &integrationArticle{})
+
+	article := integrationArticle{Title: "ucol", Content: "c", Views: 1, Amount: 1}
+	require.NoError(t, db.Create(&article).Error)
+
+	require.NoError(t, db.Model(&article).UpdateColumns(map[string]interface{}{
+		"views":  50,
+		"amount": 9.9,
+	}).Error)
+
+	var found integrationArticle
+	require.NoError(t, db.First(&found, article.ID).Error)
+	assert.Equal(t, 50, found.Views)
+	assert.InDelta(t, 9.9, found.Amount, 0.01)
+}

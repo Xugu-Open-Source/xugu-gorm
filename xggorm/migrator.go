@@ -18,7 +18,7 @@ var regFullDataType = regexp.MustCompile(`\D*(\d+)\D?`)
 var typeAliasMap = map[string][]string{
 	"char": {"varchar"},
 	"string":  {"varchar"},
-	"bool":    {"boolen"},
+	"bool":    {"boolean"},
 	"tinyint": {"tinyint"},
 	"uint": {"bigint"},
 }
@@ -122,7 +122,7 @@ func (m Migrator) ColumnTypes(value interface{}) ([]gorm.ColumnType, error) {
         err := m.RunWithValue(value, func(stmt *gorm.Statement) error {
                 var (
                         currentDatabase, table = m.CurrentSchema(stmt, stmt.Table)
-                        columnTypeSQL          = "select a.col_name,a.def_val,b.cons_type,a.is_serial,a.comments from all_columns a left join all_constraints b on a.db_id = b.db_id and a.table_id = b.table_id  and b.define like '%'||a.col_name||'%'"
+                        columnTypeSQL          = "select a.col_name,a.def_val,b.cons_type,a.is_serial,a.comments,a.not_null from all_columns a left join all_constraints b on a.db_id = b.db_id and a.table_id = b.table_id  and b.define like '%'||a.col_name||'%'"
                         rows, err              = m.DB.Session(&gorm.Session{}).Table(table).Limit(1).Rows()
                 )
 
@@ -156,8 +156,9 @@ func (m Migrator) ColumnTypes(value interface{}) ([]gorm.ColumnType, error) {
                                 datetimePrecision sql.NullInt64
                                 extraValue        sql.NullString
                                 columnKey         sql.NullString
+                                notNull           sql.NullBool
                                 values            = []interface{}{
-                                        &column.NameValue, &column.DefaultValueValue,  &columnKey, &extraValue, &column.CommentValue,
+                                        &column.NameValue, &column.DefaultValueValue, &columnKey, &extraValue, &column.CommentValue, &notNull,
                                 }
                         )
 
@@ -190,6 +191,10 @@ func (m Migrator) ColumnTypes(value interface{}) ([]gorm.ColumnType, error) {
 
                         if datetimePrecision.Valid {
                                 column.DecimalSizeValue = datetimePrecision
+                        }
+
+                        if notNull.Valid {
+                                column.NullableValue = sql.NullBool{Bool: !notNull.Bool, Valid: true}
                         }
 
                         for _, c := range rawColumnTypes {
@@ -345,17 +350,24 @@ func (m Migrator) DropTable(values ...interface{}) error {
 
 func (m Migrator) DropConstraint(value interface{}, name string) error {
 	return m.RunWithValue(value, func(stmt *gorm.Statement) error {
-		constraint, chk, table := m.GuessConstraintAndTable(stmt, name)
+		constraint, chk, _ := m.GuessConstraintAndTable(stmt, name)
 		if chk != nil {
-			return m.DB.Exec("ALTER TABLE ? DROP CONSTRAINT ?", clause.Table{Name: stmt.Table}, clause.Column{Name: chk.Name}).Error
+			return m.DB.Exec(
+				"ALTER TABLE ? DROP CONSTRAINT ?",
+				clause.Table{Name: stmt.Table}, clause.Column{Name: chk.Name},
+			).Error
 		}
 		if constraint != nil {
 			name = constraint.Name
 		}
 
-		return m.DB.Exec(
-			"ALTER TABLE ? DROP FOREIGN KEY ?", clause.Table{Name: table}, clause.Column{Name: name},
-		).Error
+		if err := m.DB.Exec(
+			"ALTER TABLE ? DROP CONSTRAINT ?",
+			clause.Table{Name: stmt.Table}, clause.Column{Name: name},
+		).Error; err == nil {
+			return nil
+		}
+		return m.DropIndex(value, name)
 	})
 }
 
@@ -407,23 +419,49 @@ func (m Migrator) HasConstraint(value interface{}, name string) bool {
         var count int64
         m.RunWithValue(value, func(stmt *gorm.Statement) error {
                 currentDatabase := m.DB.Migrator().CurrentDatabase()
-                constraint, chk, table := m.GuessConstraintAndTable(stmt, name)
+                constraint, chk, _ := m.GuessConstraintAndTable(stmt, name)
                 if constraint != nil {
                         name = constraint.Name
                 } else if chk != nil {
                         name = chk.Name
                 }
 
-                return m.DB.Raw(
-                        "select count(*) from all_constraints where  db_id = (select db_id from all_databases where db_name = ?) and table_id = (select table_id from all_tables where db_id = (select db_id from all_databases where db_name =? ) and table_name = ?) and cons_name = ?",
-			currentDatabase, table, name,
-                ).Row().Scan(&count)
+                if err := m.DB.Raw(
+                        "select count(*) from all_constraints where  db_id = (select db_id from all_databases where db_name = ?) and table_id = (select table_id from all_tables where db_id = (select db_id from all_databases where db_name = ?) and table_name = ?) and cons_name = ?",
+			currentDatabase, currentDatabase, stmt.Table, name,
+                ).Row().Scan(&count); err == nil && count > 0 {
+                        return nil
+                }
+
+                if m.HasIndex(value, name) {
+                        count = 1
+                }
+                return nil
         })
 
         return count > 0
 }
 
+func (m Migrator) DropIndex(value interface{}, name string) error {
+	return m.RunWithValue(value, func(stmt *gorm.Statement) error {
+		if stmt.Schema != nil {
+			if idx := stmt.Schema.LookIndex(name); idx != nil {
+				name = idx.Name
+			}
+		}
 
+		table := clause.Table{Name: stmt.Table}
+		index := clause.Column{Name: name}
+
+		if err := m.DB.Exec("DROP INDEX ?.?", table, index).Error; err == nil {
+			return nil
+		}
+		if err := m.DB.Exec("ALTER TABLE ? DROP INDEX ?", table, index).Error; err == nil {
+			return nil
+		}
+		return m.DB.Exec("DROP INDEX ?", index).Error
+	})
+}
 
 /*
 func (m Migrator) GetIndexes(value interface{}) ([]gorm.Index, error) {

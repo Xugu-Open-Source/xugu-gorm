@@ -464,14 +464,14 @@ func (dialector Dialector) getSchemaTimeType(field *schema.Field) string {
 
 func (dialector Dialector) getSchemaBytesType(field *schema.Field) string {
 	if field.Size > 0 && field.Size < 65536 {
-		return fmt.Sprintf("varbinary(%d)", field.Size)
+		return "blob"
 	}
 
 	if field.Size >= 65536 && field.Size <= int(math.Pow(2, 24)) {
-		return "mediumblob"
+		return "blob"
 	}
 
-	return "longblob"
+	return "blob"
 }
 
 // autoRandomType
@@ -524,7 +524,7 @@ func (dialector Dialector) getSchemaIntAndUnitType(field *schema.Field) string {
 	case field.Size <= 16:
 		return constraint("smallint")
 	case field.Size <= 24:
-		return constraint("mediumint")
+		return constraint("int")
 	case field.Size <= 32:
 		return constraint("int")
 	default:
@@ -533,9 +533,16 @@ func (dialector Dialector) getSchemaIntAndUnitType(field *schema.Field) string {
 }
 
 func (dialector Dialector) getSchemaCustomType(field *schema.Field) string {
-	sqlType := string(field.DataType)
+	sqlType := strings.ToLower(string(field.DataType))
 
-	if field.AutoIncrement && !strings.Contains(strings.ToLower(sqlType), " auto_increment") {
+	switch sqlType {
+	case "mediumint":
+		sqlType = "int"
+	case "tinyblob", "mediumblob", "longblob", "varbinary", "binary":
+		sqlType = "blob"
+	}
+
+	if field.AutoIncrement && !strings.Contains(sqlType, " identity") {
 		sqlType += " identity"
 	}
 

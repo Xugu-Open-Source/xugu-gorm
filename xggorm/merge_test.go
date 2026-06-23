@@ -95,3 +95,21 @@ func TestBuildMergeIntoSQL_NoConflictColumns(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "conflict columns")
 }
+
+func TestBuildMergeIntoSQL_PrimaryKeyConflict(t *testing.T) {
+	d := newTestDialector()
+	stmt := newTestStatement(t, "users")
+	stmt.Schema = &schema.Schema{
+		PrimaryFields: []*schema.Field{{DBName: "id"}},
+	}
+
+	values := clause.Values{
+		Columns: []clause.Column{{Name: "id"}, {Name: "name"}},
+		Values:  [][]interface{}{{int64(1), "pk-conflict"}},
+	}
+
+	require.NoError(t, d.buildMergeIntoSQL(stmt, values, clause.OnConflict{}))
+
+	sql := stmt.SQL.String()
+	assert.Contains(t, sql, "`T`.`id` = `S`.`id`")
+}

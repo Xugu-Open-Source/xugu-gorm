@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"gorm.io/gorm/schema"
+	"reflect"
 )
 
 func TestDataTypeOf_Bool(t *testing.T) {
@@ -22,7 +23,7 @@ func TestDataTypeOf_IntSizes(t *testing.T) {
 	}{
 		{8, "tinyint"},
 		{16, "smallint"},
-		{24, "mediumint"},
+		{24, "int"},
 		{32, "int"},
 		{64, "bigint"},
 	}
@@ -81,7 +82,7 @@ func TestDataTypeOf_Time(t *testing.T) {
 func TestDataTypeOf_Bytes(t *testing.T) {
 	d := newTestDialector()
 	f := &schema.Field{DataType: schema.Bytes, Size: 256}
-	assert.Equal(t, "varbinary(256)", d.DataTypeOf(f))
+	assert.Equal(t, "blob", d.DataTypeOf(f))
 }
 
 func TestAutoRandomType(t *testing.T) {
@@ -96,3 +97,68 @@ func TestAutoRandomType(t *testing.T) {
 	assert.Equal(t, "bigint auto_random", sqlType)
 	assert.Empty(t, f.DefaultValue)
 }
+
+func TestDataTypeOf_Uint(t *testing.T) {
+	d := newTestDialector()
+	f := &schema.Field{DataType: schema.Uint, Size: 32}
+	assert.Equal(t, "int", d.DataTypeOf(f))
+
+	f64 := &schema.Field{DataType: schema.Uint, Size: 64}
+	assert.Equal(t, "bigint", d.DataTypeOf(f64))
+}
+
+func TestDataTypeOf_StringDefaultSizeWithIndex(t *testing.T) {
+	d := newTestDialector()
+	f := &schema.Field{
+		DataType:    schema.String,
+		Size:        0,
+		TagSettings: map[string]string{"INDEX": "idx_name"},
+	}
+	assert.Equal(t, "varchar(191)", d.DataTypeOf(f))
+}
+
+func TestDataTypeOf_Time_DisablePrecision(t *testing.T) {
+	d := Dialector{Config: &Config{DisableDatetimePrecision: true, DefaultDatetimePrecision: intPtr(3)}}
+	f := &schema.Field{DataType: schema.Time, NotNull: true}
+	assert.Equal(t, "datetime", d.DataTypeOf(f))
+}
+
+func TestDataTypeOf_IntIdentitySeed(t *testing.T) {
+	d := newTestDialector()
+	f := &schema.Field{
+		DataType:      schema.Int,
+		Size:          32,
+		AutoIncrement: true,
+		StructField: reflect.StructField{
+			Tag: `gorm:"primaryKey;AUTO_INCREMENT:100"`,
+		},
+	}
+	assert.Equal(t, "int identity(100,1)", d.DataTypeOf(f))
+}
+
+func TestGetSchemaCustomType(t *testing.T) {
+	d := newTestDialector()
+
+	cases := []struct {
+		dataType string
+		expected string
+	}{
+		{"mediumint", "int"},
+		{"varbinary", "blob"},
+		{"binary", "blob"},
+		{"mediumblob", "blob"},
+		{"longblob", "blob"},
+	}
+	for _, tc := range cases {
+		f := &schema.Field{DataType: schema.DataType(tc.dataType)}
+		assert.Equal(t, tc.expected, d.DataTypeOf(f), "dataType=%s", tc.dataType)
+	}
+
+	customAI := &schema.Field{
+		DataType:      schema.DataType("myserial"),
+		AutoIncrement: true,
+	}
+	assert.Equal(t, "myserial identity", d.DataTypeOf(customAI))
+}
+
+func intPtr(n int) *int { return &n }

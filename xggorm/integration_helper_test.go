@@ -108,7 +108,22 @@ type integrationLog struct {
 
 func (integrationLog) TableName() string { return "xggorm_it_logs" }
 
-// --- models for pending dialect fixes (tests must not skip/workaround) ---
+type integrationCatalog struct {
+	ID   int64  `gorm:"primaryKey;autoIncrement"`
+	Name string `gorm:"size:64;not null"`
+}
+
+func (integrationCatalog) TableName() string { return "xggorm_it_catalog" }
+
+type integrationInventory struct {
+	ID    int64 `gorm:"primaryKey;autoIncrement"`
+	CatID int64 `gorm:"not null"`
+	Stock int   `gorm:"not null"`
+}
+
+func (integrationInventory) TableName() string { return "xggorm_it_inventory" }
+
+// --- dialect datatype / schema test models ---
 
 // integrationFullTypeUser combines column types that currently break AutoMigrate DDL.
 type integrationFullTypeUser struct {
