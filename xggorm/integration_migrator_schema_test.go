@@ -44,6 +44,23 @@ func TestIntegration_AlterColumnComment(t *testing.T) {
 	}
 }
 
+func TestIntegration_AlterColumnComment_EscapedQuote(t *testing.T) {
+	db := setupPendingTable(t, &integrationPendingCommentEscaped{})
+	m := xuguMigrator(t, db)
+
+	require.NoError(t, m.AlterColumnComment(&integrationPendingCommentEscaped{}, "message"))
+
+	types, err := db.Migrator().ColumnTypes(&integrationPendingCommentEscaped{})
+	require.NoError(t, err)
+	for _, ct := range types {
+		if strings.EqualFold(ct.Name(), "message") {
+			comment, ok := ct.Comment()
+			require.True(t, ok)
+			assert.Equal(t, "O'Reilly integration", comment)
+		}
+	}
+}
+
 func TestIntegration_MigrateColumnCommentDiff(t *testing.T) {
 	db := openDefaultTestDB(t)
 	_ = db.Migrator().DropTable(&integrationPendingComment{})
@@ -88,4 +105,21 @@ func TestIntegration_DropIndexAndRecreate(t *testing.T) {
 
 	require.NoError(t, m.CreateIndex(&integrationArticle{}, "idx_it_article_title"))
 	assert.True(t, m.HasIndex(&integrationArticle{}, "idx_it_article_title"))
+}
+
+func TestIntegration_GetIndexes(t *testing.T) {
+	db := setupPendingTable(t, &integrationArticle{})
+	m := db.Migrator()
+
+	indexes, err := m.GetIndexes(&integrationArticle{})
+	require.NoError(t, err)
+	require.NotEmpty(t, indexes)
+
+	names := make(map[string]bool, len(indexes))
+	for _, idx := range indexes {
+		names[idx.Name()] = true
+		cols := idx.Columns()
+		assert.NotEmpty(t, cols)
+	}
+	assert.True(t, names["idx_it_article_title"])
 }

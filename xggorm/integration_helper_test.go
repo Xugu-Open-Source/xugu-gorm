@@ -186,6 +186,13 @@ type integrationPendingComment struct {
 
 func (integrationPendingComment) TableName() string { return "xggorm_it_pending_comment" }
 
+type integrationPendingCommentEscaped struct {
+	ID      int64  `gorm:"primaryKey;autoIncrement"`
+	Message string `gorm:"size:128;comment:O'Reilly integration"`
+}
+
+func (integrationPendingCommentEscaped) TableName() string { return "xggorm_it_pending_comment_esc" }
+
 type integrationPendingConstraint struct {
 	ID   int64  `gorm:"primaryKey;autoIncrement"`
 	Code string `gorm:"size:32;uniqueIndex:idx_it_pending_code;not null"`

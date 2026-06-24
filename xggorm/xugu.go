@@ -1,9 +1,11 @@
 package xggorm
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"math"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -19,8 +21,12 @@ import (
 )
 
 const (
-	AutoRandomTag = "auto_random()" // Treated as an auto_random field for tidb
+	AutoRandomTag      = "auto_random()" // TiDB tag; mapped to Xugu identity on migrate
+	maxMergeBatchRows  = 256
+	minServerVersion   = "12.0.0"
 )
+
+var serverVersionRegexp = regexp.MustCompile(`(\d+\.\d+\.\d+)`)
 
 type Config struct {
 	DriverName               string
@@ -136,6 +142,16 @@ func (dialector Dialector) Initialize(db *gorm.DB) (err error) {
 	for k, v := range dialector.ClauseBuilders() {
 		db.ClauseBuilders[k] = v
 	}
+
+	if pool, ok := db.ConnPool.(*sql.DB); ok && dialector.ServerVersion == "" {
+		var raw string
+		if err := pool.QueryRowContext(context.Background(), "select version()").Scan(&raw); err == nil {
+			dialector.ServerVersion = parseServerVersion(raw)
+		}
+	}
+	if dialector.ServerVersion != "" && !checkVersion(dialector.ServerVersion, minServerVersion) && db.Logger != nil {
+		db.Logger.Warn(context.Background(), "xugu server %s is below recommended %s", dialector.ServerVersion, minServerVersion)
+	}
 	return
 }
 
@@ -208,6 +224,9 @@ func (dialector Dialector) createWithMerge(config *callbacks.Config) func(db *go
 		}
 
 		db.RowsAffected, _ = result.RowsAffected()
+		if insertID, err := result.LastInsertId(); err == nil && insertID > 0 {
+			applyLastInsertID(db, config, insertID)
+		}
 	}
 }
 
@@ -218,6 +237,9 @@ func (dialector Dialector) buildMergeIntoSQL(
 ) error {
 	if len(values.Columns) == 0 || len(values.Values) == 0 {
 		return gorm.ErrInvalidData
+	}
+	if len(values.Values) > maxMergeBatchRows {
+		return fmt.Errorf("xugu merge: batch size %d exceeds limit %d", len(values.Values), maxMergeBatchRows)
 	}
 
 	conflictColumns := onConflict.Columns
@@ -382,8 +404,52 @@ func (dialector Dialector) QuoteTo(writer clause.Writer, str string) {
 	writer.WriteByte('`')
 }
 
-type localTimeInterface interface {
-	In(loc *time.Location) time.Time
+func parseServerVersion(raw string) string {
+	if m := serverVersionRegexp.FindStringSubmatch(raw); len(m) > 1 {
+		return m[1]
+	}
+	return strings.TrimSpace(raw)
+}
+
+func applyLastInsertID(db *gorm.DB, config *callbacks.Config, insertID int64) {
+	if db.Statement.Schema == nil {
+		return
+	}
+	pkField := db.Statement.Schema.PrioritizedPrimaryField
+	if pkField == nil || !pkField.AutoIncrement {
+		return
+	}
+
+	switch db.Statement.ReflectValue.Kind() {
+	case reflect.Slice, reflect.Array:
+		if config != nil && config.LastInsertIDReversed {
+			for i := db.Statement.ReflectValue.Len() - 1; i >= 0; i-- {
+				rv := db.Statement.ReflectValue.Index(i)
+				if reflect.Indirect(rv).Kind() != reflect.Struct {
+					break
+				}
+				if _, isZero := pkField.ValueOf(db.Statement.Context, rv); isZero {
+					db.AddError(pkField.Set(db.Statement.Context, rv, insertID))
+					insertID -= pkField.AutoIncrementIncrement
+				}
+			}
+		} else {
+			for i := 0; i < db.Statement.ReflectValue.Len(); i++ {
+				rv := db.Statement.ReflectValue.Index(i)
+				if reflect.Indirect(rv).Kind() != reflect.Struct {
+					break
+				}
+				if _, isZero := pkField.ValueOf(db.Statement.Context, rv); isZero {
+					db.AddError(pkField.Set(db.Statement.Context, rv, insertID))
+					insertID += pkField.AutoIncrementIncrement
+				}
+			}
+		}
+	case reflect.Struct:
+		if _, isZero := pkField.ValueOf(db.Statement.Context, db.Statement.ReflectValue); isZero {
+			db.AddError(pkField.Set(db.Statement.Context, db.Statement.ReflectValue, insertID))
+		}
+	}
 }
 
 func (dialector Dialector) Explain(sql string, vars ...interface{}) string {
@@ -474,28 +540,33 @@ func (dialector Dialector) getSchemaBytesType(field *schema.Field) string {
 	return "blob"
 }
 
-// autoRandomType
-// field.DataType MUST be `schema.Int` or `schema.Uint`
-// Judgement logic:
-// 1. Is PrimaryKey;
-// 2. Has default value;
-// 3. Default value is "auto_random()";
-// 4. IGNORE the field.Size, it MUST be bigint;
-// 5. CLEAR the default tag, and return true;
-// 6. Otherwise, return false.
+// autoRandomType maps TiDB default:auto_random() primary keys to Xugu identity columns.
 func autoRandomType(field *schema.Field) (bool, string) {
 	if field.PrimaryKey && field.HasDefaultValue &&
 		strings.ToLower(strings.TrimSpace(field.DefaultValue)) == AutoRandomTag {
 		field.DefaultValue = ""
 
 		sqlType := "bigint"
-		if field.DataType == schema.Uint {
-		}
-		sqlType += " auto_random"
+		sqlType += " identity"
 		return true, sqlType
 	}
 
 	return false, ""
+}
+
+func identitySeed(field *schema.Field) string {
+	if seed := strings.TrimSpace(field.TagSettings["AUTO_INCREMENT"]); seed != "" {
+		return seed
+	}
+	tag := field.StructField.Tag.Get("gorm")
+	if idx := strings.Index(tag, "AUTO_INCREMENT:"); idx >= 0 {
+		rest := tag[idx+len("AUTO_INCREMENT:"):]
+		if semi := strings.Index(rest, ";"); semi >= 0 {
+			rest = rest[:semi]
+		}
+		return strings.TrimSpace(rest)
+	}
+	return ""
 }
 
 func (dialector Dialector) getSchemaIntAndUnitType(field *schema.Field) string {
@@ -504,13 +575,9 @@ func (dialector Dialector) getSchemaIntAndUnitType(field *schema.Field) string {
 	}
 
 	constraint := func(sqlType string) string {
-		if field.DataType == schema.Uint {
-		}
 		if field.AutoIncrement {
-			parts := strings.Split(field.StructField.Tag.Get("gorm"), "AUTO_INCREMENT")
-			if len(parts) >= 2 {
-				values := strings.Split(parts[1], ";")[0]
-				sqlType += " identity(" + values[1:] + ",1)"
+			if seed := identitySeed(field); seed != "" {
+				sqlType += " identity(" + seed + ",1)"
 			} else {
 				sqlType += " identity"
 			}

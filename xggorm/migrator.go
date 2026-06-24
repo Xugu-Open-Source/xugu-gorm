@@ -3,6 +3,7 @@ package xggorm
 import (
         "database/sql"
         "fmt"
+        "reflect"
         "regexp"
         "strings"
 
@@ -28,37 +29,37 @@ type Migrator struct {
 	Dialector
 }
 
-/*func (m Migrator) FullDataTypeOf(field *schema.Field)  (expr clause.Expr) {
-	expr.SQL = m.Migrator.DataTypeOf(field)
+func (m Migrator) FullDataTypeOf(field *schema.Field) clause.Expr {
+	expr := clause.Expr{SQL: m.Dialector.DataTypeOf(field)}
 
-        if field.NotNull {
-                expr.SQL += " NOT NULL"
-        }
+	if field.NotNull {
+		expr.SQL += " NOT NULL"
+	}
 
-        if field.Unique {
-                expr.SQL += " UNIQUE"
-        }
-        if field.HasDefaultValue && (field.DefaultValueInterface != nil || field.DefaultValue != "") {
-		if field.DataType == "bool"{
-			switch field.DefaultValue{
-			case "0":
-				expr.SQL += " DEFAULT False" 
-			case "1":
+	if field.Unique {
+		expr.SQL += " UNIQUE"
+	}
+
+	if field.HasDefaultValue && (field.DefaultValueInterface != nil || field.DefaultValue != "") {
+		if field.DataType == schema.Bool {
+			switch strings.ToLower(field.DefaultValue) {
+			case "0", "false":
+				expr.SQL += " DEFAULT False"
+			case "1", "true":
 				expr.SQL += " DEFAULT True"
+			default:
+				expr.SQL += " DEFAULT " + field.DefaultValue
 			}
-		} else if field.DefaultValue != "(-)" {
-                        expr.SQL += " DEFAULT " + field.DefaultValue
-                }
-        }
+		} else if !strings.EqualFold(field.DefaultValue, "(-)") {
+			expr.SQL += " DEFAULT " + field.DefaultValue
+		}
+	}
 
-	value1, _ := field.TagSettings["COMMENT"];
-	
-	if value, ok := field.TagSettings["COMMENT"]; ok {
-		expr.SQL += " COMMENT " + m.Dialector.Explain("?", value)
+	if value, ok := field.TagSettings["COMMENT"]; ok && value != "" {
+		expr.SQL += " COMMENT " + quoteSQLStringLiteral(value)
 	}
 	return expr
 }
-*/
 
 
 
@@ -69,21 +70,24 @@ func (m Migrator) CurrentDatabase() (name string) {
 }
 
 
-func (m Migrator) AlterColumnComment(value interface{}, field string) error {
-        return m.RunWithValue(value, func(stmt *gorm.Statement) error {
-                if field := stmt.Schema.LookUpField(field); field != nil {
+func quoteSQLStringLiteral(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
 
-			value, _ := field.TagSettings["COMMENT"];
-			COMMENT_SQL := fmt.Sprintf("COMMENT ON COLUMN ?.? IS '%s'",value)
-                        return m.DB.Exec(
-                                COMMENT_SQL,
-                                m.CurrentTable(stmt), clause.Column{Name: field.DBName}, 
-                        ).Error
+func (m Migrator) AlterColumnComment(value interface{}, fieldName string) error {
+	return m.RunWithValue(value, func(stmt *gorm.Statement) error {
+		field := stmt.Schema.LookUpField(fieldName)
+		if field == nil {
+			return fmt.Errorf("failed to look up field with name: %s", fieldName)
+		}
 
-                }
-                return fmt.Errorf("failed to look up field with name: %s", field)
-        })
-	
+		comment, _ := field.TagSettings["COMMENT"]
+		sql := "COMMENT ON COLUMN ?.? IS " + quoteSQLStringLiteral(comment)
+		return m.DB.Exec(
+			sql,
+			m.CurrentTable(stmt), clause.Column{Name: field.DBName},
+		).Error
+	})
 }
 
 
@@ -106,118 +110,177 @@ func (m Migrator) AlterColumn(value interface{}, field string) error {
 
 
 func (m Migrator) RenameIndex(value interface{}, oldName, newName string) error {
+	if m.Dialector.Config != nil && m.Dialector.DontSupportRenameIndex {
+		return fmt.Errorf("xugu: rename index is disabled by DontSupportRenameIndex")
+	}
 	return m.RunWithValue(value, func(stmt *gorm.Statement) error {
-                return m.DB.Exec(
-                        "ALTER INDEX ?.? RENAME TO ?", // wat
-                        clause.Table{Name: stmt.Table}, clause.Column{Name: oldName}, clause.Column{Name: newName},
-                ).Error
-        })
+		return m.DB.Exec(
+			"ALTER INDEX ?.? RENAME TO ?",
+			clause.Table{Name: stmt.Table}, clause.Column{Name: oldName}, clause.Column{Name: newName},
+		).Error
+	})
+}
 
+func (m Migrator) RenameColumn(value interface{}, oldName, newName string) error {
+	if m.Dialector.Config != nil && m.Dialector.DontSupportRenameColumn {
+		return fmt.Errorf("xugu: rename column is disabled by DontSupportRenameColumn")
+	}
+	return m.Migrator.RenameColumn(value, oldName, newName)
 }
 
 
 
 func (m Migrator) ColumnTypes(value interface{}) ([]gorm.ColumnType, error) {
-        columnTypes := make([]gorm.ColumnType, 0)
-        err := m.RunWithValue(value, func(stmt *gorm.Statement) error {
-                var (
-                        currentDatabase, table = m.CurrentSchema(stmt, stmt.Table)
-                        columnTypeSQL          = "select a.col_name,a.def_val,b.cons_type,a.is_serial,a.comments,a.not_null from all_columns a left join all_constraints b on a.db_id = b.db_id and a.table_id = b.table_id  and b.define like '%'||a.col_name||'%'"
-                        rows, err              = m.DB.Session(&gorm.Session{}).Table(table).Limit(1).Rows()
-                )
+	columnTypes := make([]gorm.ColumnType, 0)
+	err := m.RunWithValue(value, func(stmt *gorm.Statement) error {
+		currentDatabase, table := m.CurrentSchema(stmt, stmt.Table)
+		const columnTypeSQL = `
+select a.col_name, a.type_name, a.scale, a.def_val, a.is_serial, a.comments, a.not_null,
+       max(case when b.cons_type = 'P' then 1 else 0 end) as is_pk,
+       max(case when b.cons_type = 'U' then 1 else 0 end) as is_unique
+from all_columns a
+left join all_constraints b
+  on a.db_id = b.db_id and a.table_id = b.table_id and b.define = '"' || a.col_name || '"'
+where a.db_id = (select db_id from all_databases where db_name = ?)
+  and a.table_id = (select table_id from all_tables where db_id = (select db_id from all_databases where db_name = ?) and table_name = ?)
+group by a.col_name, a.type_name, a.scale, a.def_val, a.is_serial, a.comments, a.not_null, a.col_no
+order by a.col_no`
 
-                if err != nil {
-                        return err
-                }
+		columns, rowErr := m.DB.Raw(columnTypeSQL, currentDatabase, currentDatabase, table).Rows()
+		if rowErr != nil {
+			return rowErr
+		}
+		defer columns.Close()
 
-                rawColumnTypes, err := rows.ColumnTypes()
+		for columns.Next() {
+			var (
+				column   migrator.ColumnType
+				typeName sql.NullString
+				scale    sql.NullInt64
+				isSerial sql.NullBool
+				notNull  sql.NullBool
+				isPK     sql.NullInt64
+				isUnique sql.NullInt64
+				values   = []interface{}{
+					&column.NameValue, &typeName, &scale, &column.DefaultValueValue,
+					&isSerial, &column.CommentValue, &notNull, &isPK, &isUnique,
+				}
+			)
 
-                if err != nil {
-                        return err
-                }
+			if scanErr := columns.Scan(values...); scanErr != nil {
+				return scanErr
+			}
 
-                if err := rows.Close(); err != nil {
-                        return err
-                }
+			if typeName.Valid {
+				dbType := strings.ToUpper(typeName.String)
+				column.DataTypeValue = sql.NullString{String: dbType, Valid: true}
+				if scale.Valid && scale.Int64 > 0 {
+					column.LengthValue = sql.NullInt64{Int64: scale.Int64, Valid: true}
+					column.ColumnTypeValue = sql.NullString{
+						String: fmt.Sprintf("%s(%d)", dbType, scale.Int64),
+						Valid:  true,
+					}
+				} else {
+					column.ColumnTypeValue = sql.NullString{String: dbType, Valid: true}
+				}
+			}
 
-                columnTypeSQL += " where db_id = (select db_id from all_databases where db_name = ?)   and table_id =  (SELECT TABLE_ID  from all_tables where table_name = ?)"
-		
+			column.PrimaryKeyValue = sql.NullBool{Bool: isPK.Valid && isPK.Int64 > 0, Valid: true}
+			column.UniqueValue = sql.NullBool{Bool: isUnique.Valid && isUnique.Int64 > 0, Valid: true}
+			column.AutoIncrementValue = sql.NullBool{Bool: isSerial.Valid && isSerial.Bool, Valid: isSerial.Valid}
 
-                columns, rowErr := m.DB.Table(table).Raw(columnTypeSQL, currentDatabase, table).Rows()
-                if rowErr != nil {
-                        return rowErr
-                }
-
-                defer columns.Close()
-
-                for columns.Next() {
-                        var (
-                                column            migrator.ColumnType
-                                datetimePrecision sql.NullInt64
-                                extraValue        sql.NullString
-                                columnKey         sql.NullString
-                                notNull           sql.NullBool
-                                values            = []interface{}{
-                                        &column.NameValue, &column.DefaultValueValue, &columnKey, &extraValue, &column.CommentValue, &notNull,
-                                }
-                        )
-
-
-                        if scanErr := columns.Scan(values...); scanErr != nil {
-                                return scanErr
-                        }
-
-                        column.PrimaryKeyValue = sql.NullBool{Bool: false, Valid: true}
-                        column.UniqueValue = sql.NullBool{Bool: false, Valid: true}
-                        switch columnKey.String {
-                        case "P":
-                                column.PrimaryKeyValue = sql.NullBool{Bool: true, Valid: true}
-                        case "U":
-                                column.UniqueValue = sql.NullBool{Bool: true, Valid: true}
-                        }
-
-
-			switch column.DefaultValueValue.String{
+			switch column.DefaultValueValue.String {
 			case "CAST(FALSE AS BOOLEAN)":
 				column.DefaultValueValue.String = "0"
 			case "CAST(TRUE AS BOOLEAN)":
 				column.DefaultValueValue.String = "1"
 			}
-                       
-            
-                        
+			column.DefaultValueValue.String = strings.Trim(column.DefaultValueValue.String, "'")
 
-                        column.DefaultValueValue.String = strings.Trim(column.DefaultValueValue.String, "'")
+			if notNull.Valid {
+				column.NullableValue = sql.NullBool{Bool: !notNull.Bool, Valid: true}
+			}
 
-                        if datetimePrecision.Valid {
-                                column.DecimalSizeValue = datetimePrecision
-                        }
+			columnTypes = append(columnTypes, safeColumnType{col: column})
+		}
 
-                        if notNull.Valid {
-                                column.NullableValue = sql.NullBool{Bool: !notNull.Bool, Valid: true}
-                        }
+		return columns.Err()
+	})
 
-                        for _, c := range rawColumnTypes {
-                                if c.Name() == column.NameValue.String {
-                                        column.SQLColumnType = c
-                                        break
-                                }
-                        }
-
-                        columnTypes = append(columnTypes, column)
-                }
-
-                return nil
-        })
-
-        return columnTypes, err
+	return columnTypes, err
 }
 
+func columnTypeLength(columnType gorm.ColumnType) (int64, bool) {
+	if ct, ok := columnType.(safeColumnType); ok {
+		return ct.Length()
+	}
+	ct, ok := columnType.(migrator.ColumnType)
+	if !ok {
+		return columnType.Length()
+	}
+	if ct.LengthValue.Valid {
+		return ct.LengthValue.Int64, true
+	}
+	if ct.SQLColumnType != nil {
+		return ct.SQLColumnType.Length()
+	}
+	return 0, false
+}
 
+func columnTypeDecimalSize(columnType gorm.ColumnType) (precision int64, scale int64, ok bool) {
+	if ct, ok := columnType.(safeColumnType); ok {
+		return ct.DecimalSize()
+	}
+	ct, typed := columnType.(migrator.ColumnType)
+	if !typed {
+		return columnType.DecimalSize()
+	}
+	if ct.DecimalSizeValue.Valid {
+		return ct.DecimalSizeValue.Int64, ct.ScaleValue.Int64, true
+	}
+	if ct.SQLColumnType != nil {
+		return ct.SQLColumnType.DecimalSize()
+	}
+	return 0, 0, false
+}
 
+// safeColumnType avoids nil SQLColumnType panics from gorm migrator.ColumnType helpers.
+type safeColumnType struct {
+	col migrator.ColumnType
+}
 
+func (ct safeColumnType) Name() string               { return ct.col.Name() }
+func (ct safeColumnType) DatabaseTypeName() string   { return ct.col.DatabaseTypeName() }
+func (ct safeColumnType) ColumnType() (string, bool) { return ct.col.ColumnType() }
+func (ct safeColumnType) PrimaryKey() (bool, bool)   { return ct.col.PrimaryKey() }
+func (ct safeColumnType) AutoIncrement() (bool, bool) {
+	return ct.col.AutoIncrement()
+}
+func (ct safeColumnType) Nullable() (bool, bool)       { return ct.col.Nullable() }
+func (ct safeColumnType) Unique() (bool, bool)         { return ct.col.Unique() }
+func (ct safeColumnType) ScanType() reflect.Type       { return ct.col.ScanType() }
+func (ct safeColumnType) Comment() (string, bool)      { return ct.col.Comment() }
+func (ct safeColumnType) DefaultValue() (string, bool) { return ct.col.DefaultValue() }
 
+func (ct safeColumnType) Length() (int64, bool) {
+	if ct.col.LengthValue.Valid {
+		return ct.col.LengthValue.Int64, true
+	}
+	if ct.col.SQLColumnType != nil {
+		return ct.col.SQLColumnType.Length()
+	}
+	return 0, false
+}
 
+func (ct safeColumnType) DecimalSize() (int64, int64, bool) {
+	if ct.col.DecimalSizeValue.Valid {
+		return ct.col.DecimalSizeValue.Int64, ct.col.ScaleValue.Int64, true
+	}
+	if ct.col.SQLColumnType != nil {
+		return ct.col.SQLColumnType.DecimalSize()
+	}
+	return 0, 0, false
+}
 
 // MigrateColumn migrate column
 func (m Migrator) MigrateColumn(value interface{}, field *schema.Field, columnType gorm.ColumnType) error {
@@ -252,7 +315,7 @@ func (m Migrator) MigrateColumn(value interface{}, field *schema.Field, columnTy
 
         if !isSameType {
                 // check size
-                if length, ok := columnType.Length(); length != int64(field.Size) {
+                if length, ok := columnTypeLength(columnType); ok && length != int64(field.Size) {
                         if length > 0 && field.Size > 0 {
                                 alterColumn = true
                         } else {
@@ -267,7 +330,7 @@ func (m Migrator) MigrateColumn(value interface{}, field *schema.Field, columnTy
                 }
 
                 // check precision
-                if precision, _, ok := columnType.DecimalSize(); ok && int64(field.Precision) != precision {
+                if precision, _, ok := columnTypeDecimalSize(columnType); ok && int64(field.Precision) != precision {
                         if regexp.MustCompile(fmt.Sprintf("[^0-9]%d[^0-9]", field.Precision)).MatchString(m.Migrator.DataTypeOf(field)) {
                                 alterColumn = true
                         }
@@ -463,48 +526,7 @@ func (m Migrator) DropIndex(value interface{}, name string) error {
 	})
 }
 
-/*
-func (m Migrator) GetIndexes(value interface{}) ([]gorm.Index, error) {
-	indexes := make([]gorm.Index, 0)
-	err := m.RunWithValue(value, func(stmt *gorm.Statement) error {
-
-		result := make([]*Index, 0)
-		schema, table := m.CurrentSchema(stmt, stmt.Table)
-		scanErr := m.DB.Table(table).Raw(indexSql, schema, table).Scan(&result).Error
-		if scanErr != nil {
-			return scanErr
-		}
-		indexMap, indexNames := groupByIndexName(result)
-
-		for _, name := range indexNames {
-			idx := indexMap[name]
-			if len(idx) == 0 {
-				continue
-			}
-			tempIdx := &migrator.Index{
-				TableName: idx[0].TableName,
-				NameValue: idx[0].IndexName,
-				PrimaryKeyValue: sql.NullBool{
-					Bool:  idx[0].IndexName == "PRIMARY",
-					Valid: true,
-				},
-				UniqueValue: sql.NullBool{
-					Bool:  idx[0].NonUnique == 0,
-					Valid: true,
-				},
-			}
-			for _, x := range idx {
-				tempIdx.ColumnList = append(tempIdx.ColumnList, x.ColumnName)
-			}
-			indexes = append(indexes, tempIdx)
-		}
-		return nil
-	})
-	return indexes, err
-}
-
-*/
-// Index table index info
+// Index table index info (legacy row shape for groupByIndexName tests).
 type Index struct {
 	TableName  string `gorm:"column:TABLE_NAME"`
 	ColumnName string `gorm:"column:COLUMN_NAME"`
@@ -524,11 +546,67 @@ func groupByIndexName(indexList []*Index) (map[string][]*Index, []string) {
 	return columnIndexMap, indexNames
 }
 
+func parseIndexKeys(keys string) []string {
+	keys = strings.TrimSpace(keys)
+	if keys == "" {
+		return nil
+	}
+	cols := make([]string, 0, strings.Count(keys, ",")+1)
+	for _, part := range strings.Split(keys, ",") {
+		part = strings.TrimSpace(part)
+		part = strings.Trim(part, `"`)
+		if part != "" {
+			cols = append(cols, part)
+		}
+	}
+	return cols
+}
+
+func (m Migrator) GetIndexes(value interface{}) ([]gorm.Index, error) {
+	indexes := make([]gorm.Index, 0)
+	err := m.RunWithValue(value, func(stmt *gorm.Statement) error {
+		currentDatabase, table := m.CurrentSchema(stmt, stmt.Table)
+		const indexSQL = `
+SELECT index_name, is_primary, is_unique, keys
+FROM all_indexes
+WHERE db_id = (SELECT db_id FROM all_databases WHERE db_name = ?)
+  AND table_id = (SELECT table_id FROM all_tables WHERE db_id = (SELECT db_id FROM all_databases WHERE db_name = ?) AND table_name = ?)
+  AND valid = 1
+ORDER BY index_name`
+
+		rows, rowErr := m.DB.Raw(indexSQL, currentDatabase, currentDatabase, table).Rows()
+		if rowErr != nil {
+			return rowErr
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var (
+				name      string
+				isPrimary sql.NullBool
+				isUnique  sql.NullBool
+				keys      sql.NullString
+			)
+			if scanErr := rows.Scan(&name, &isPrimary, &isUnique, &keys); scanErr != nil {
+				return scanErr
+			}
+			indexes = append(indexes, migrator.Index{
+				TableName:       table,
+				NameValue:       name,
+				ColumnList:      parseIndexKeys(keys.String),
+				PrimaryKeyValue: sql.NullBool{Bool: isPrimary.Bool, Valid: isPrimary.Valid},
+				UniqueValue:     sql.NullBool{Bool: isUnique.Bool, Valid: isUnique.Valid},
+			})
+		}
+		return rows.Err()
+	})
+	return indexes, err
+}
+
 func (m Migrator) CurrentSchema(stmt *gorm.Statement, table string) (string, string) {
 	if tables := strings.Split(table, `.`); len(tables) == 2 {
 		return tables[0], tables[1]
 	}
-	m.DB = m.DB.Table(table)
 	return m.CurrentDatabase(), table
 }
 
@@ -536,22 +614,20 @@ func (m Migrator) GetTypeAliases(databaseTypeName string) []string {
 	return typeAliasMap[databaseTypeName]
 }
 
-
 func (m Migrator) HasIndex(value interface{}, name string) bool {
-        var count int64
-        m.RunWithValue(value, func(stmt *gorm.Statement) error {
-                currentDatabase := m.DB.Migrator().CurrentDatabase()
-                if idx := stmt.Schema.LookIndex(name); idx != nil {
-                        name = idx.Name
-                }
+	var count int64
+	m.RunWithValue(value, func(stmt *gorm.Statement) error {
+		currentDatabase := m.DB.Migrator().CurrentDatabase()
+		if idx := stmt.Schema.LookIndex(name); idx != nil {
+			name = idx.Name
+		}
 
-                return m.DB.Raw(
-                        "SELECT count(*) FROM all_indexes WHERE db_id = (select db_id from all_databases where db_name = ?) AND table_id = (select table_id from all_tables where table_name = ?) AND index_name = ?",
-                        currentDatabase, stmt.Table, name,
-                ).Row().Scan(&count)
-        })
+		return m.DB.Raw(
+			"SELECT count(*) FROM all_indexes WHERE db_id = (select db_id from all_databases where db_name = ?) AND table_id = (select table_id from all_tables where db_id = (select db_id from all_databases where db_name = ?) and table_name = ?) AND index_name = ?",
+			currentDatabase, currentDatabase, stmt.Table, name,
+		).Row().Scan(&count)
+	})
 
-        return count > 0
+	return count > 0
 }
-
 

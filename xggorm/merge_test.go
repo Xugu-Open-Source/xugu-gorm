@@ -96,6 +96,27 @@ func TestBuildMergeIntoSQL_NoConflictColumns(t *testing.T) {
 	assert.Contains(t, err.Error(), "conflict columns")
 }
 
+func TestBuildMergeIntoSQL_BatchLimit(t *testing.T) {
+	d := newTestDialector()
+	stmt := newTestStatement(t, "users")
+	rows := make([][]interface{}, maxMergeBatchRows+1)
+	for i := range rows {
+		rows[i] = []interface{}{int64(i)}
+	}
+	values := clause.Values{
+		Columns: []clause.Column{{Name: "id"}},
+		Values:  rows,
+	}
+	err := d.buildMergeIntoSQL(stmt, values, clause.OnConflict{Columns: []clause.Column{{Name: "id"}}})
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "batch size")
+}
+
+func TestParseServerVersion(t *testing.T) {
+	assert.Equal(t, "12.0.0", parseServerVersion("XuguDB 12.0.0"))
+	assert.Equal(t, "12.10.13", parseServerVersion("XuguDB 12.10.13 build xxx"))
+}
+
 func TestBuildMergeIntoSQL_PrimaryKeyConflict(t *testing.T) {
 	d := newTestDialector()
 	stmt := newTestStatement(t, "users")

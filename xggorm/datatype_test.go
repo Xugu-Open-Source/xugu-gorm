@@ -94,8 +94,19 @@ func TestAutoRandomType(t *testing.T) {
 	}
 	ok, sqlType := autoRandomType(f)
 	assert.True(t, ok)
-	assert.Equal(t, "bigint auto_random", sqlType)
+	assert.Equal(t, "bigint identity", sqlType)
 	assert.Empty(t, f.DefaultValue)
+}
+
+func TestDataTypeOf_AutoRandom(t *testing.T) {
+	d := newTestDialector()
+	f := &schema.Field{
+		DataType:        schema.Int,
+		PrimaryKey:      true,
+		HasDefaultValue: true,
+		DefaultValue:    AutoRandomTag,
+	}
+	assert.Equal(t, "bigint identity", d.DataTypeOf(f))
 }
 
 func TestDataTypeOf_Uint(t *testing.T) {
@@ -134,6 +145,34 @@ func TestDataTypeOf_IntIdentitySeed(t *testing.T) {
 		},
 	}
 	assert.Equal(t, "int identity(100,1)", d.DataTypeOf(f))
+}
+
+func TestDataTypeOf_IntIdentityPlain(t *testing.T) {
+	d := newTestDialector()
+	f := &schema.Field{
+		DataType:      schema.Int,
+		Size:          32,
+		AutoIncrement: true,
+		StructField: reflect.StructField{
+			Tag: `gorm:"primaryKey;autoIncrement"`,
+		},
+	}
+	assert.Equal(t, "int identity", d.DataTypeOf(f))
+}
+
+func TestIdentitySeed(t *testing.T) {
+	f := &schema.Field{
+		TagSettings: map[string]string{"AUTO_INCREMENT": "100"},
+		StructField: reflect.StructField{Tag: `gorm:"primaryKey;AUTO_INCREMENT:200"`},
+	}
+	assert.Equal(t, "100", identitySeed(f))
+
+	f2 := &schema.Field{
+		StructField: reflect.StructField{Tag: `gorm:"primaryKey;AUTO_INCREMENT:100"`},
+	}
+	assert.Equal(t, "100", identitySeed(f2))
+
+	assert.Empty(t, identitySeed(&schema.Field{}))
 }
 
 func TestGetSchemaCustomType(t *testing.T) {

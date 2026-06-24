@@ -126,6 +126,23 @@ func TestIntegration_ColumnTypes_Metadata(t *testing.T) {
 			pk, ok := ct.PrimaryKey()
 			require.True(t, ok)
 			assert.True(t, pk)
+
+			autoInc, ok := ct.AutoIncrement()
+			require.True(t, ok)
+			assert.True(t, autoInc)
+
+			dbType := ct.DatabaseTypeName()
+			assert.True(t, strings.EqualFold(dbType, "BIGINT"), "database type=%q", dbType)
+		}
+		if strings.EqualFold(ct.Name(), "email") {
+			unique, ok := ct.Unique()
+			require.True(t, ok)
+			assert.True(t, unique)
+		}
+		if strings.EqualFold(ct.Name(), "name") {
+			length, ok := ct.Length()
+			require.True(t, ok)
+			assert.Equal(t, int64(64), length)
 		}
 	}
 }
