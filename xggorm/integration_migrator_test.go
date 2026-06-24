@@ -9,85 +9,96 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIntegration_AutoMigrateAndHasTable(t *testing.T) {
+func TestIntegration_AutoMigrate_AddColumn(t *testing.T) {
 	db := openTestDB(t)
-	setupTable(t, db, &integrationLog{})
 
-	m := db.Migrator()
-	assert.True(t, m.HasTable(&integrationLog{}))
-	assert.True(t, m.HasTable("xggorm_it_logs"))
+	require.NoError(t, db.DropTableIfExists(&migrateBaseModel{}).Error)
+	require.NoError(t, db.AutoMigrate(&migrateBaseModel{}).Error)
+	t.Cleanup(func() { _ = db.DropTableIfExists(&migrateBaseModel{}).Error })
+
+	scope := db.NewScope(&migrateExtendedModel{})
+	table := scope.TableName()
+	assert.True(t, scope.Dialect().HasColumn(table, "code"))
+	assert.False(t, scope.Dialect().HasColumn(table, "remark"))
+
+	require.NoError(t, db.AutoMigrate(&migrateExtendedModel{}).Error)
+	assert.True(t, scope.Dialect().HasColumn(table, "remark"))
+
+	row := migrateExtendedModel{Code: "M001", Remark: "added-column"}
+	require.NoError(t, db.Create(&row).Error)
+
+	var found migrateExtendedModel
+	require.NoError(t, db.Where("code = ?", "M001").First(&found).Error)
+	assert.Equal(t, "added-column", found.Remark)
 }
 
-func TestIntegration_HasColumn(t *testing.T) {
+func TestIntegration_ModifyColumn_WidenVarchar(t *testing.T) {
 	db := openTestDB(t)
-	setupTable(t, db, &integrationLog{})
+	setupTable(t, db, &modifyColumnModel{})
 
-	m := db.Migrator()
-	assert.True(t, m.HasColumn(&integrationLog{}, "message"))
-	assert.True(t, m.HasColumn(&integrationLog{}, "Message"))
-	assert.False(t, m.HasColumn(&integrationLog{}, "not_exist_col"))
+	seed := modifyColumnModel{Note: "short-note"}
+	require.NoError(t, db.Create(&seed).Error)
+
+	scope := db.NewScope(&modifyColumnModel{})
+	field, ok := scope.FieldByName("Note")
+	require.True(t, ok)
+
+	// Simulate widening varchar(32) -> varchar(128) via explicit type change.
+	widerType := "varchar(128)"
+	require.NoError(t, db.Model(&modifyColumnModel{}).ModifyColumn(field.DBName, widerType).Error)
+
+	longNote := modifyColumnModel{ID: seed.ID, Note: "this-is-a-much-longer-note-than-32-chars-should-still-fit"}
+	require.NoError(t, db.Save(&longNote).Error)
+
+	var found modifyColumnModel
+	require.NoError(t, db.First(&found, seed.ID).Error)
+	assert.Equal(t, longNote.Note, found.Note)
 }
 
-func TestIntegration_ColumnTypes(t *testing.T) {
+func TestIntegration_ModifyColumn_UsingDialectDataType(t *testing.T) {
 	db := openTestDB(t)
-	setupTable(t, db, &integrationUser{})
+	setupTable(t, db, &modifyColumnModel{})
 
-	types, err := db.Migrator().ColumnTypes(&integrationUser{})
-	require.NoError(t, err)
-	require.NotEmpty(t, types)
-
-	names := make(map[string]bool, len(types))
-	for _, ct := range types {
-		names[ct.Name()] = true
+	type widerNoteModel struct {
+		ID   uint   `gorm:"column:id;primary_key;AUTO_INCREMENT"`
+		Note string `gorm:"column:note;size:128"`
 	}
-	assert.True(t, names["name"] || names["NAME"])
-	assert.True(t, names["email"] || names["EMAIL"])
+
+	scope := db.NewScope(&widerNoteModel{})
+	field, ok := scope.FieldByName("Note")
+	require.True(t, ok)
+
+	newType := db.Dialect().DataTypeOf(field.StructField)
+	require.NoError(t, db.Model(&modifyColumnModel{}).ModifyColumn("note", newType).Error)
+
+	row := modifyColumnModel{Note: "widened-by-dialect-datatype-of-helper"}
+	require.NoError(t, db.Create(&row).Error)
+	assert.NotZero(t, row.ID)
 }
 
-func TestIntegration_GetTables(t *testing.T) {
+func TestIntegration_AddAndRemoveIndex(t *testing.T) {
 	db := openTestDB(t)
-	setupTable(t, db, &integrationLog{})
+	setupTable(t, db, &indexProbeModel{})
 
-	tables, err := db.Migrator().GetTables()
-	require.NoError(t, err)
-	assert.Contains(t, tables, "xggorm_it_logs")
+	const indexName = "idx_xggorm_v1910_email"
+	scope := db.NewScope(&indexProbeModel{})
+
+	require.NoError(t, db.Model(&indexProbeModel{}).AddIndex(indexName, "email").Error)
+	assert.True(t, scope.Dialect().HasIndex(scope.TableName(), indexName))
+
+	require.NoError(t, db.Model(&indexProbeModel{}).RemoveIndex(indexName).Error)
+	assert.False(t, scope.Dialect().HasIndex(scope.TableName(), indexName))
 }
 
-func TestIntegration_DropTable(t *testing.T) {
+func TestIntegration_DropColumn(t *testing.T) {
 	db := openTestDB(t)
+	setupTable(t, db, &schemaProbeModel{})
 
-	_ = db.Migrator().DropTable(&integrationLog{})
-	require.NoError(t, db.AutoMigrate(&integrationLog{}))
-	require.True(t, db.Migrator().HasTable(&integrationLog{}))
+	scope := db.NewScope(&schemaProbeModel{})
+	table := scope.TableName()
+	require.True(t, scope.Dialect().HasColumn(table, "code"))
 
-	require.NoError(t, db.Migrator().DropTable(&integrationLog{}))
-	assert.False(t, db.Migrator().HasTable(&integrationLog{}))
-}
-
-type integrationLogV1 struct {
-	ID      int64  `gorm:"primaryKey;autoIncrement"`
-	Message string `gorm:"size:128"`
-}
-
-func (integrationLogV1) TableName() string { return "xggorm_it_logs" }
-
-type integrationLogV2 struct {
-	ID      int64  `gorm:"primaryKey;autoIncrement"`
-	Message string `gorm:"size:128"`
-	Level   int    `gorm:"default:1"`
-}
-
-func (integrationLogV2) TableName() string { return "xggorm_it_logs" }
-
-func TestIntegration_AddColumnViaMigrate(t *testing.T) {
-	db := openTestDB(t)
-	_ = db.Migrator().DropTable(&integrationLogV1{})
-	t.Cleanup(func() { _ = db.Migrator().DropTable(&integrationLogV1{}) })
-
-	require.NoError(t, db.AutoMigrate(&integrationLogV1{}))
-	assert.True(t, db.Migrator().HasColumn(&integrationLogV1{}, "message"))
-	assert.False(t, db.Migrator().HasColumn(&integrationLogV1{}, "level"))
-
-	require.NoError(t, db.AutoMigrate(&integrationLogV2{}))
-	assert.True(t, db.Migrator().HasColumn(&integrationLogV2{}, "level"))
+	require.NoError(t, db.Model(&schemaProbeModel{}).DropColumn("code").Error)
+	assert.False(t, scope.Dialect().HasColumn(table, "code"))
+	assert.True(t, scope.Dialect().HasColumn(table, "name"))
 }

@@ -1,9 +1,8 @@
 package xggorm
 
 import (
-	"context"
-	"database/sql"
 	"fmt"
+	"log"
 	"math"
 	"reflect"
 	"regexp"
@@ -11,364 +10,72 @@ import (
 	"strings"
 	"time"
 
-	"gorm.io/gorm"
-	"gorm.io/gorm/callbacks"
-	"gorm.io/gorm/clause"
-	"gorm.io/gorm/logger"
-	"gorm.io/gorm/migrator"
-	"gorm.io/gorm/schema"
-	"gorm.io/gorm/utils"
+	"github.com/jinzhu/gorm"
+	_ "gitee.com/XuguDB/go-xugu-driver"
 )
 
 const (
-	AutoRandomTag      = "auto_random()" // TiDB tag; mapped to Xugu identity on migrate
-	maxMergeBatchRows  = 256
-	minServerVersion   = "12.0.0"
+	AutoRandomTag            = "auto_random()" // TiDB tag; mapped to Xugu identity on migrate
+	minServerVersion         = "12.0.0"
+	defaultDatetimePrecision = 3
+	defaultStringSize        = 191
 )
 
 var serverVersionRegexp = regexp.MustCompile(`(\d+\.\d+\.\d+)`)
 
+// Config holds optional dialect defaults.
 type Config struct {
-	DriverName               string
-	ServerVersion            string
-	DSN                      string
-	Conn                     gorm.ConnPool
 	DefaultStringSize        uint
-	DefaultDatetimePrecision *int
-	DisableWithReturning     bool
+	DefaultDatetimePrecision int
 	DisableDatetimePrecision bool
-	DontSupportRenameIndex   bool
-	DontSupportRenameColumn  bool
 }
 
-type Dialector struct {
-	*Config
+func defaultConfig() Config {
+	return Config{DefaultDatetimePrecision: defaultDatetimePrecision}
 }
 
-var (
-	// CreateClauses create clauses
-	CreateClauses = []string{"INSERT", "VALUES"}
-	// QueryClauses query clauses
-	QueryClauses = []string{}
-	// UpdateClauses update clauses
-	UpdateClauses = []string{"UPDATE", "SET", "WHERE", "ORDER BY", "LIMIT"}
-	// DeleteClauses delete clauses
-	DeleteClauses = []string{"DELETE", "FROM", "WHERE", "ORDER BY", "LIMIT"}
-
-	defaultDatetimePrecision = 3
-)
-
-func Open(dsn string) gorm.Dialector {
-	return &Dialector{Config: &Config{DSN: dsn}}
+type xugu struct {
+	db     gorm.SQLCommon
+	config Config
+	gorm.DefaultForeignKeyNamer
 }
 
-func New(config Config) gorm.Dialector {
-	return &Dialector{Config: &config}
+func init() {
+	gorm.RegisterDialect("xugu", &xugu{config: defaultConfig()})
 }
 
-func (dialector Dialector) Name() string {
+// Open connects to Xugu with the registered "xugu" dialect.
+func Open(dsn string) (*gorm.DB, error) {
+	return gorm.Open("xugu", dsn)
+}
+
+func (xugu) GetName() string {
 	return "xugu"
 }
 
-// NowFunc return now func
-func (dialector Dialector) NowFunc(n int) func() time.Time {
-	return func() time.Time {
-		round := time.Second / time.Duration(math.Pow10(n))
-		return time.Now().Round(round)
-	}
+func (s *xugu) SetDB(db gorm.SQLCommon) {
+	s.db = db
 }
 
-func (dialector Dialector) Apply(config *gorm.Config) error {
-	if config.NowFunc != nil {
-		return nil
-	}
-
-	if dialector.DefaultDatetimePrecision == nil {
-		dialector.DefaultDatetimePrecision = &defaultDatetimePrecision
-	}
-	// while maintaining the readability of the code, separate the business logic from
-	// the general part and leave it to the function to do it here.
-	config.NowFunc = dialector.NowFunc(*dialector.DefaultDatetimePrecision)
-	return nil
+func (xugu) BindVar(i int) string {
+	return "?"
 }
 
-func (dialector Dialector) Initialize(db *gorm.DB) (err error) {
-	if dialector.DriverName == "" {
-		dialector.DriverName = "xugu"
-	}
-
-	if dialector.DefaultDatetimePrecision == nil {
-		dialector.DefaultDatetimePrecision = &defaultDatetimePrecision
-	}
-
-	if dialector.Conn != nil {
-		db.ConnPool = dialector.Conn
-	} else {
-		db.ConnPool, err = sql.Open(dialector.DriverName, dialector.DSN)
-		if err != nil {
-			return err
-		}
-	}
-
-	withReturning := false
-
-	// register callbacks
-	callbackConfig := &callbacks.Config{
-		CreateClauses: CreateClauses,
-		QueryClauses:  QueryClauses,
-		UpdateClauses: UpdateClauses,
-		DeleteClauses: DeleteClauses,
-	}
-
-	if !dialector.Config.DisableWithReturning && withReturning {
-		callbackConfig.LastInsertIDReversed = true
-
-		if !utils.Contains(callbackConfig.CreateClauses, "RETURNING") {
-			callbackConfig.CreateClauses = append(callbackConfig.CreateClauses, "RETURNING")
-		}
-
-		if !utils.Contains(callbackConfig.UpdateClauses, "RETURNING") {
-			callbackConfig.UpdateClauses = append(callbackConfig.UpdateClauses, "RETURNING")
-		}
-
-		if !utils.Contains(callbackConfig.DeleteClauses, "RETURNING") {
-			callbackConfig.DeleteClauses = append(callbackConfig.DeleteClauses, "RETURNING")
-		}
-	}
-
-	callbacks.RegisterDefaultCallbacks(db, callbackConfig)
-	db.Callback().Create().Replace("gorm:create", dialector.createWithMerge(callbackConfig))
-
-	for k, v := range dialector.ClauseBuilders() {
-		db.ClauseBuilders[k] = v
-	}
-
-	if pool, ok := db.ConnPool.(*sql.DB); ok && dialector.ServerVersion == "" {
-		var raw string
-		if err := pool.QueryRowContext(context.Background(), "select version()").Scan(&raw); err == nil {
-			dialector.ServerVersion = parseServerVersion(raw)
-		}
-	}
-	if dialector.ServerVersion != "" && !checkVersion(dialector.ServerVersion, minServerVersion) && db.Logger != nil {
-		db.Logger.Warn(context.Background(), "xugu server %s is below recommended %s", dialector.ServerVersion, minServerVersion)
-	}
-	return
-}
-
-const (
-	// ClauseOnConflict for clause.ClauseBuilder ON CONFLICT key
-	ClauseOnConflict = "ON CONFLICT"
-	// ClauseValues for clause.ClauseBuilder VALUES key
-	ClauseValues = "VALUES"
-	// ClauseFor for clause.ClauseBuilder FOR key
-	ClauseFor = "FOR"
-)
-
-func (dialector Dialector) ClauseBuilders() map[string]clause.ClauseBuilder {
-	clauseBuilders := map[string]clause.ClauseBuilder{
-		ClauseOnConflict: func(c clause.Clause, builder clause.Builder) {
-			// xugu does not support ON CONFLICT/ON DUPLICATE syntax.
-			// Upsert is implemented in create callback via MERGE INTO.
-			_ = c
-			_ = builder
-		},
-		ClauseValues: func(c clause.Clause, builder clause.Builder) {
-			if values, ok := c.Expression.(clause.Values); ok && len(values.Columns) == 0 {
-				builder.WriteString("VALUES()")
-				return
-			}
-			c.Build(builder)
-		},
-	}
-
-	return clauseBuilders
-}
-
-func (dialector Dialector) createWithMerge(config *callbacks.Config) func(db *gorm.DB) {
-	defaultCreate := callbacks.Create(config)
-	return func(db *gorm.DB) {
-		if db.Error != nil {
-			return
-		}
-
-		c, ok := db.Statement.Clauses[ClauseOnConflict]
-		if !ok {
-			defaultCreate(db)
-			return
-		}
-
-		onConflict, ok := c.Expression.(clause.OnConflict)
-		if !ok {
-			defaultCreate(db)
-			return
-		}
-
-		values := callbacks.ConvertToCreateValues(db.Statement)
-		if db.Error != nil {
-			return
-		}
-
-		db.Statement.SQL.Reset()
-		db.Statement.Vars = nil
-		if err := dialector.buildMergeIntoSQL(db.Statement, values, onConflict); err != nil {
-			db.AddError(err)
-			return
-		}
-
-		result, err := db.Statement.ConnPool.ExecContext(
-			db.Statement.Context, db.Statement.SQL.String(), db.Statement.Vars...,
-		)
-		if err != nil {
-			db.AddError(err)
-			return
-		}
-
-		db.RowsAffected, _ = result.RowsAffected()
-		if insertID, err := result.LastInsertId(); err == nil && insertID > 0 {
-			applyLastInsertID(db, config, insertID)
-		}
-	}
-}
-
-func (dialector Dialector) buildMergeIntoSQL(
-	stmt *gorm.Statement,
-	values clause.Values,
-	onConflict clause.OnConflict,
-) error {
-	if len(values.Columns) == 0 || len(values.Values) == 0 {
-		return gorm.ErrInvalidData
-	}
-	if len(values.Values) > maxMergeBatchRows {
-		return fmt.Errorf("xugu merge: batch size %d exceeds limit %d", len(values.Values), maxMergeBatchRows)
-	}
-
-	conflictColumns := onConflict.Columns
-	if len(conflictColumns) == 0 && stmt.Schema != nil {
-		for _, field := range stmt.Schema.PrimaryFields {
-			conflictColumns = append(conflictColumns, clause.Column{Name: field.DBName})
-		}
-	}
-	if len(conflictColumns) == 0 {
-		return fmt.Errorf("xugu merge requires conflict columns")
-	}
-
-	assignments := onConflict.DoUpdates
-	if !onConflict.DoNothing && len(assignments) == 0 {
-		var column clause.Column
-		if stmt.Schema != nil && stmt.Schema.PrioritizedPrimaryField != nil {
-			column = clause.Column{Name: stmt.Schema.PrioritizedPrimaryField.DBName}
-		} else if len(values.Columns) > 0 {
-			column = values.Columns[0]
-		}
-		if column.Name != "" {
-			assignments = []clause.Assignment{{Column: column, Value: clause.Column{Table: "S", Name: column.Name}}}
-		}
-	}
-
-	stmt.SQL.WriteString("MERGE INTO ")
-	stmt.SQL.WriteString(stmt.Quote(clause.Table{Name: stmt.Table}))
-	stmt.SQL.WriteString(" T USING (")
-
-	for rowIdx, rowValues := range values.Values {
-		if rowIdx > 0 {
-			stmt.SQL.WriteString(" UNION ALL ")
-		}
-		stmt.SQL.WriteString("SELECT ")
-		for colIdx, col := range values.Columns {
-			if colIdx > 0 {
-				stmt.SQL.WriteString(", ")
-			}
-			stmt.AddVar(&stmt.SQL, rowValues[colIdx])
-			stmt.SQL.WriteString(" AS ")
-			stmt.SQL.WriteString(stmt.Quote(clause.Column{Name: col.Name}))
-		}
-		stmt.SQL.WriteString(" FROM DUAL")
-	}
-
-	stmt.SQL.WriteString(") S ON (")
-	for idx, col := range conflictColumns {
-		if idx > 0 {
-			stmt.SQL.WriteString(" AND ")
-		}
-		stmt.SQL.WriteString(stmt.Quote(clause.Column{Table: "T", Name: col.Name}))
-		stmt.SQL.WriteString(" = ")
-		stmt.SQL.WriteString(stmt.Quote(clause.Column{Table: "S", Name: col.Name}))
-	}
-	stmt.SQL.WriteString(")")
-
-	if !onConflict.DoNothing && len(assignments) > 0 {
-		stmt.SQL.WriteString(" WHEN MATCHED THEN UPDATE SET ")
-		for idx, assignment := range assignments {
-			if idx > 0 {
-				stmt.SQL.WriteString(", ")
-			}
-			stmt.SQL.WriteString(stmt.Quote(clause.Column{Table: "T", Name: assignment.Column.Name}))
-			stmt.SQL.WriteString(" = ")
-			if col, ok := assignment.Value.(clause.Column); ok {
-				if col.Table == "excluded" || col.Table == "" {
-					stmt.SQL.WriteString(stmt.Quote(clause.Column{Table: "S", Name: col.Name}))
-				} else {
-					stmt.SQL.WriteString(stmt.Quote(col))
-				}
-			} else {
-				stmt.AddVar(&stmt.SQL, assignment.Value)
-			}
-		}
-	}
-
-	stmt.SQL.WriteString(" WHEN NOT MATCHED THEN INSERT (")
-	for idx, col := range values.Columns {
-		if idx > 0 {
-			stmt.SQL.WriteString(",")
-		}
-		stmt.SQL.WriteString(stmt.Quote(clause.Column{Name: col.Name}))
-	}
-	stmt.SQL.WriteString(") VALUES (")
-	for idx, col := range values.Columns {
-		if idx > 0 {
-			stmt.SQL.WriteString(",")
-		}
-		stmt.SQL.WriteString(stmt.Quote(clause.Column{Table: "S", Name: col.Name}))
-	}
-	stmt.SQL.WriteString(")")
-
-	return nil
-}
-
-func (dialector Dialector) DefaultValueOf(field *schema.Field) clause.Expression {
-	return clause.Expr{SQL: "DEFAULT"}
-}
-
-func (dialector Dialector) Migrator(db *gorm.DB) gorm.Migrator {
-	return Migrator{
-		Migrator: migrator.Migrator{
-			Config: migrator.Config{
-				DB:                          db,
-				Dialector:                   dialector,
-				CreateIndexAfterCreateTable: true,
-			},
-		},
-		Dialector: dialector,
-	}
-}
-
-func (dialector Dialector) BindVarTo(writer clause.Writer, stmt *gorm.Statement, v interface{}) {
-	writer.WriteByte('?')
-}
-
-func (dialector Dialector) QuoteTo(writer clause.Writer, str string) {
+func (xugu) Quote(key string) string {
 	var (
-		underQuoted, selfQuoted bool
-		continuousBacktick      int8
-		shiftDelimiter          int8
+		buf                strings.Builder
+		underQuoted        bool
+		selfQuoted         bool
+		continuousBacktick int8
+		shiftDelimiter     int8
 	)
 
-	for _, v := range []byte(str) {
+	for _, v := range []byte(key) {
 		switch v {
 		case '`':
 			continuousBacktick++
 			if continuousBacktick == 2 {
-				writer.WriteString("``")
+				buf.WriteString("``")
 				continuousBacktick = 0
 			}
 		case '.':
@@ -376,32 +83,349 @@ func (dialector Dialector) QuoteTo(writer clause.Writer, str string) {
 				shiftDelimiter = 0
 				underQuoted = false
 				continuousBacktick = 0
-				writer.WriteByte('`')
+				buf.WriteByte('`')
 			}
-			writer.WriteByte(v)
+			buf.WriteByte(v)
 			continue
 		default:
 			if shiftDelimiter-continuousBacktick <= 0 && !underQuoted {
-				writer.WriteByte('`')
+				buf.WriteByte('`')
 				underQuoted = true
 				if selfQuoted = continuousBacktick > 0; selfQuoted {
-					continuousBacktick -= 1
+					continuousBacktick--
 				}
 			}
-
-			for ; continuousBacktick > 0; continuousBacktick -= 1 {
-				writer.WriteString("``")
+			for ; continuousBacktick > 0; continuousBacktick-- {
+				buf.WriteString("``")
 			}
-
-			writer.WriteByte(v)
+			buf.WriteByte(v)
 		}
 		shiftDelimiter++
 	}
 
 	if continuousBacktick > 0 && !selfQuoted {
-		writer.WriteString("``")
+		buf.WriteString("``")
 	}
-	writer.WriteByte('`')
+	if underQuoted || !selfQuoted {
+		buf.WriteByte('`')
+	}
+	return buf.String()
+}
+
+func (s *xugu) fieldCanAutoIncrement(field *gorm.StructField) bool {
+	if value, ok := field.TagSettingsGet("AUTO_INCREMENT"); ok {
+		return strings.ToLower(value) != "false"
+	}
+	return field.IsPrimaryKey
+}
+
+func (s *xugu) DataTypeOf(field *gorm.StructField) string {
+	dataValue, sqlType, size, additionalType := gorm.ParseFieldStructForDialect(field, s)
+
+	if _, ok := field.TagSettingsGet("AUTO_INCREMENT"); ok {
+		if _, hasIndex := field.TagSettingsGet("INDEX"); !hasIndex && !field.IsPrimaryKey {
+			field.TagSettingsDelete("AUTO_INCREMENT")
+		}
+	}
+
+	if sqlType == "" {
+		if autoRandom, mapped := autoRandomType(field); autoRandom {
+			sqlType = mapped
+		} else {
+			sqlType = s.inferSQLType(dataValue, field, size)
+		}
+	} else {
+		sqlType = s.normalizeCustomType(strings.ToLower(sqlType), field)
+	}
+
+	additionalType = s.normalizeAdditionalType(field, additionalType)
+	if strings.TrimSpace(additionalType) == "" {
+		return sqlType
+	}
+	return fmt.Sprintf("%v %v", sqlType, additionalType)
+}
+
+func (s *xugu) inferSQLType(dataValue reflect.Value, field *gorm.StructField, size int) string {
+	switch dataValue.Kind() {
+	case reflect.Bool:
+		return "boolean"
+	case reflect.Int8:
+		return s.withIdentity(field, "tinyint")
+	case reflect.Int16:
+		return s.withIdentity(field, "smallint")
+	case reflect.Int, reflect.Int32:
+		return s.withIdentity(field, "int")
+	case reflect.Int64:
+		return s.withIdentity(field, "bigint")
+	case reflect.Uint8:
+		return s.withIdentity(field, "tinyint")
+	case reflect.Uint, reflect.Uint16, reflect.Uint32, reflect.Uintptr:
+		return s.withIdentity(field, "int")
+	case reflect.Uint64:
+		return s.withIdentity(field, "bigint")
+	case reflect.Float32:
+		return "float"
+	case reflect.Float64:
+		return "double"
+	case reflect.String:
+		return s.stringSQLType(field, size)
+	case reflect.Struct:
+		if _, ok := dataValue.Interface().(time.Time); ok {
+			return s.timeSQLType(field)
+		}
+	default:
+		if gorm.IsByteArrayOrSlice(dataValue) {
+			return "blob"
+		}
+	}
+	panic(fmt.Sprintf("invalid sql type %s (%s) for xugu", dataValue.Type().Name(), dataValue.Kind().String()))
+}
+
+func (s *xugu) withIdentity(field *gorm.StructField, sqlType string) string {
+	if !s.fieldCanAutoIncrement(field) {
+		return sqlType
+	}
+	if seed := identitySeed(field); seed != "" {
+		return sqlType + " identity(" + seed + ",1)"
+	}
+	return sqlType + " identity"
+}
+
+func (s *xugu) stringSQLType(field *gorm.StructField, size int) string {
+	if _, hasSize := field.TagSettingsGet("SIZE"); !hasSize {
+		size = 0
+	}
+	if size == 0 {
+		if s.config.DefaultStringSize > 0 {
+			size = int(s.config.DefaultStringSize)
+		} else {
+			_, hasIndex := field.TagSettingsGet("INDEX")
+			_, hasUnique := field.TagSettingsGet("UNIQUE")
+			if field.IsPrimaryKey || field.HasDefaultValue || hasIndex || hasUnique {
+				size = defaultStringSize
+			}
+		}
+	}
+	if size >= 65536 && size <= int(math.Pow(2, 24)) {
+		return "clob"
+	}
+	if size > int(math.Pow(2, 24)) || size <= 0 {
+		return "clob"
+	}
+	return fmt.Sprintf("varchar(%d)", size)
+}
+
+func (s *xugu) timeSQLType(field *gorm.StructField) string {
+	precision := ""
+	if !s.config.DisableDatetimePrecision {
+		p := s.config.DefaultDatetimePrecision
+		if ptag, ok := field.TagSettingsGet("PRECISION"); ok {
+			if n, err := strconv.Atoi(ptag); err == nil {
+				p = n
+			}
+		}
+		if p > 0 {
+			precision = fmt.Sprintf("(%d)", p)
+		}
+	} else if ptag, ok := field.TagSettingsGet("PRECISION"); ok {
+		precision = fmt.Sprintf("(%s)", ptag)
+	}
+
+	if _, notNull := field.TagSettingsGet("NOT NULL"); notNull || field.IsPrimaryKey {
+		return "datetime" + precision
+	}
+	return "datetime" + precision + " NULL"
+}
+
+func autoRandomType(field *gorm.StructField) (bool, string) {
+	if !field.IsPrimaryKey || !field.HasDefaultValue {
+		return false, ""
+	}
+	if defaultVal, ok := field.TagSettingsGet("DEFAULT"); ok &&
+		strings.EqualFold(strings.TrimSpace(defaultVal), AutoRandomTag) {
+		field.TagSettingsDelete("DEFAULT")
+		return true, "bigint identity"
+	}
+	return false, ""
+}
+
+func identitySeed(field *gorm.StructField) string {
+	if seed, ok := field.TagSettingsGet("AUTO_INCREMENT"); ok && seed != "" &&
+		!strings.EqualFold(seed, "AUTO_INCREMENT") {
+		return strings.TrimSpace(seed)
+	}
+	tag := field.Struct.Tag
+	if idx := strings.Index(string(tag), "AUTO_INCREMENT:"); idx >= 0 {
+		rest := string(tag)[idx+len("AUTO_INCREMENT:"):]
+		if semi := strings.Index(rest, ";"); semi >= 0 {
+			rest = rest[:semi]
+		}
+		return strings.Trim(strings.TrimSpace(rest), `"`)
+	}
+	return ""
+}
+
+func (s *xugu) normalizeCustomType(sqlType string, field *gorm.StructField) string {
+	switch sqlType {
+	case "mediumint":
+		sqlType = "int"
+	case "tinyblob", "mediumblob", "longblob", "varbinary", "binary":
+		sqlType = "blob"
+	case "char", "string":
+		sqlType = "varchar"
+	case "bool", "boolen":
+		sqlType = "boolean"
+	case "uint":
+		sqlType = "bigint"
+	}
+	if s.fieldCanAutoIncrement(field) && !strings.Contains(sqlType, " identity") {
+		if seed := identitySeed(field); seed != "" {
+			sqlType += " identity(" + seed + ",1)"
+		} else {
+			sqlType += " identity"
+		}
+	}
+	return sqlType
+}
+
+func (s *xugu) normalizeAdditionalType(field *gorm.StructField, additionalType string) string {
+	parts := strings.Fields(additionalType)
+	out := make([]string, 0, len(parts))
+	for i := 0; i < len(parts); i++ {
+		token := parts[i]
+		switch strings.ToUpper(token) {
+		case "DEFAULT":
+			if i+1 < len(parts) {
+				defVal := parts[i+1]
+				if dataValue, _, _, _ := gorm.ParseFieldStructForDialect(field, s); dataValue.Kind() == reflect.Bool {
+					switch strings.ToLower(defVal) {
+					case "0", "false":
+						out = append(out, "DEFAULT", "False")
+					case "1", "true":
+						out = append(out, "DEFAULT", "True")
+					default:
+						out = append(out, "DEFAULT", defVal)
+					}
+				} else if !strings.EqualFold(defVal, "(-)") {
+					out = append(out, "DEFAULT", defVal)
+				}
+				i++
+			}
+		case "COMMENT":
+			if i+1 < len(parts) {
+				out = append(out, "COMMENT", quoteSQLStringLiteral(parts[i+1]))
+				i++
+			}
+		default:
+			out = append(out, token)
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+func (s xugu) HasIndex(tableName string, indexName string) bool {
+	var count int
+	currentDatabase, tableName := currentDatabaseAndTable(&s, tableName)
+	s.db.QueryRow(
+		`SELECT count(*) FROM all_indexes WHERE db_id = (select db_id from all_databases where db_name = ?) AND table_id = (select table_id from all_tables where db_id = (select db_id from all_databases where db_name = ?) and table_name = ?) AND index_name = ?`,
+		currentDatabase, currentDatabase, tableName, indexName,
+	).Scan(&count)
+	return count > 0
+}
+
+func (s xugu) RemoveIndex(tableName string, indexName string) error {
+	table := s.Quote(tableName)
+	index := s.Quote(indexName)
+	if _, err := s.db.Exec(fmt.Sprintf("DROP INDEX %s.%s", table, index)); err == nil {
+		return nil
+	}
+	if _, err := s.db.Exec(fmt.Sprintf("ALTER TABLE %s DROP INDEX %s", table, index)); err == nil {
+		return nil
+	}
+	_, err := s.db.Exec(fmt.Sprintf("DROP INDEX %s", index))
+	return err
+}
+
+func (s xugu) HasForeignKey(tableName string, foreignKeyName string) bool {
+	var count int
+	currentDatabase, tableName := currentDatabaseAndTable(&s, tableName)
+	s.db.QueryRow(
+		`select count(*) from all_constraints where db_id = (select db_id from all_databases where db_name = ?) and table_id = (select table_id from all_tables where db_id = (select db_id from all_databases where db_name = ?) and table_name = ?) and cons_name = ?`,
+		currentDatabase, currentDatabase, tableName, foreignKeyName,
+	).Scan(&count)
+	return count > 0
+}
+
+func (s xugu) HasTable(tableName string) bool {
+	var count int
+	currentDatabase, tableName := currentDatabaseAndTable(&s, tableName)
+	s.db.QueryRow(
+		`SELECT count(*) FROM all_tables WHERE db_id = (select db_id from all_databases where db_name = ?) AND table_name = ?`,
+		currentDatabase, tableName,
+	).Scan(&count)
+	return count > 0
+}
+
+func (s xugu) HasColumn(tableName string, columnName string) bool {
+	var count int
+	currentDatabase, tableName := currentDatabaseAndTable(&s, tableName)
+	s.db.QueryRow(
+		`select count(*) from all_columns where db_id = (select db_id from all_databases where db_name = ?) and table_id = (select table_id from all_tables where db_id = (select db_id from all_databases where db_name = ?) and table_name = ?) and col_name = ?`,
+		currentDatabase, currentDatabase, tableName, columnName,
+	).Scan(&count)
+	return count > 0
+}
+
+func (s xugu) ModifyColumn(tableName string, columnName string, typ string) error {
+	_, err := s.db.Exec(fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s %s", s.Quote(tableName), s.Quote(columnName), typ))
+	return err
+}
+
+func (s xugu) CurrentDatabase() (name string) {
+	s.db.QueryRow("select current_database").Scan(&name)
+	return
+}
+
+func (xugu) LimitAndOffsetSQL(limit, offset interface{}) (sql string) {
+	if limit != nil {
+		if parsedLimit, err := strconv.ParseInt(fmt.Sprint(limit), 0, 0); err == nil && parsedLimit >= 0 {
+			sql += fmt.Sprintf(" LIMIT %d", parsedLimit)
+			if offset != nil {
+				if parsedOffset, err := strconv.ParseInt(fmt.Sprint(offset), 0, 0); err == nil && parsedOffset >= 0 {
+					sql += fmt.Sprintf(" OFFSET %d", parsedOffset)
+				}
+			}
+		}
+	}
+	return
+}
+
+func (xugu) SelectFromDummyTable() string {
+	return "FROM DUAL"
+}
+
+func (xugu) LastInsertIDReturningSuffix(tableName, columnName string) string {
+	return ""
+}
+
+func (xugu) DefaultValueStr() string {
+	return "VALUES()"
+}
+
+func (xugu) NormalizeIndexAndColumn(indexName, columnName string) (string, string) {
+	return indexName, columnName
+}
+
+func currentDatabaseAndTable(dialect gorm.Dialect, tableName string) (string, string) {
+	if strings.Contains(tableName, ".") {
+		parts := strings.SplitN(tableName, ".", 2)
+		return parts[0], parts[1]
+	}
+	return dialect.CurrentDatabase(), tableName
+}
+
+func quoteSQLStringLiteral(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
 func parseServerVersion(raw string) string {
@@ -411,243 +435,49 @@ func parseServerVersion(raw string) string {
 	return strings.TrimSpace(raw)
 }
 
-func applyLastInsertID(db *gorm.DB, config *callbacks.Config, insertID int64) {
-	if db.Statement.Schema == nil {
-		return
-	}
-	pkField := db.Statement.Schema.PrioritizedPrimaryField
-	if pkField == nil || !pkField.AutoIncrement {
-		return
-	}
-
-	switch db.Statement.ReflectValue.Kind() {
-	case reflect.Slice, reflect.Array:
-		if config != nil && config.LastInsertIDReversed {
-			for i := db.Statement.ReflectValue.Len() - 1; i >= 0; i-- {
-				rv := db.Statement.ReflectValue.Index(i)
-				if reflect.Indirect(rv).Kind() != reflect.Struct {
-					break
-				}
-				if _, isZero := pkField.ValueOf(db.Statement.Context, rv); isZero {
-					db.AddError(pkField.Set(db.Statement.Context, rv, insertID))
-					insertID -= pkField.AutoIncrementIncrement
-				}
-			}
-		} else {
-			for i := 0; i < db.Statement.ReflectValue.Len(); i++ {
-				rv := db.Statement.ReflectValue.Index(i)
-				if reflect.Indirect(rv).Kind() != reflect.Struct {
-					break
-				}
-				if _, isZero := pkField.ValueOf(db.Statement.Context, rv); isZero {
-					db.AddError(pkField.Set(db.Statement.Context, rv, insertID))
-					insertID += pkField.AutoIncrementIncrement
-				}
-			}
-		}
-	case reflect.Struct:
-		if _, isZero := pkField.ValueOf(db.Statement.Context, db.Statement.ReflectValue); isZero {
-			db.AddError(pkField.Set(db.Statement.Context, db.Statement.ReflectValue, insertID))
-		}
-	}
-}
-
-func (dialector Dialector) Explain(sql string, vars ...interface{}) string {
-	return logger.ExplainSQL(sql, nil, `'`, vars...)
-}
-
-func (dialector Dialector) DataTypeOf(field *schema.Field) string {
-	switch field.DataType {
-	case schema.Bool:
-		return "boolean"
-	case schema.Int, schema.Uint:
-		return dialector.getSchemaIntAndUnitType(field)
-	case schema.Float:
-		return dialector.getSchemaFloatType(field)
-	case schema.String:
-		return dialector.getSchemaStringType(field)
-	case schema.Time:
-		return dialector.getSchemaTimeType(field)
-	case schema.Bytes:
-		return dialector.getSchemaBytesType(field)
-	default:
-		return dialector.getSchemaCustomType(field)
-	}
-}
-
-func (dialector Dialector) getSchemaFloatType(field *schema.Field) string {
-	if field.Precision > 0 {
-		return fmt.Sprintf("numeric(%d, %d)", field.Precision, field.Scale)
-	}
-
-	if field.Size <= 32 {
-		return "float"
-	}
-
-	return "double"
-}
-
-func (dialector Dialector) getSchemaStringType(field *schema.Field) string {
-	size := field.Size
-	if size == 0 {
-		if dialector.DefaultStringSize > 0 {
-			size = int(dialector.DefaultStringSize)
-		} else {
-			hasIndex := field.TagSettings["INDEX"] != "" || field.TagSettings["UNIQUE"] != ""
-			// TEXT, GEOMETRY or JSON column can't have a default value
-			if field.PrimaryKey || field.HasDefaultValue || hasIndex {
-				size = 191 // utf8mb4
-			}
-		}
-	}
-
-	if size >= 65536 && size <= int(math.Pow(2, 24)) {
-		return "clob"
-	}
-
-	if size > int(math.Pow(2, 24)) || size <= 0 {
-		return "clob"
-	}
-
-	return fmt.Sprintf("varchar(%d)", size)
-}
-
-func (dialector Dialector) getSchemaTimeType(field *schema.Field) string {
-	if !dialector.DisableDatetimePrecision && field.Precision == 0 {
-		field.Precision = *dialector.DefaultDatetimePrecision
-	}
-
-	var precision string
-	if field.Precision > 0 {
-		precision = fmt.Sprintf("(%d)", field.Precision)
-	}
-
-	if field.NotNull || field.PrimaryKey {
-		return "datetime" + precision
-	}
-	return "datetime" + precision + " NULL"
-}
-
-func (dialector Dialector) getSchemaBytesType(field *schema.Field) string {
-	if field.Size > 0 && field.Size < 65536 {
-		return "blob"
-	}
-
-	if field.Size >= 65536 && field.Size <= int(math.Pow(2, 24)) {
-		return "blob"
-	}
-
-	return "blob"
-}
-
-// autoRandomType maps TiDB default:auto_random() primary keys to Xugu identity columns.
-func autoRandomType(field *schema.Field) (bool, string) {
-	if field.PrimaryKey && field.HasDefaultValue &&
-		strings.ToLower(strings.TrimSpace(field.DefaultValue)) == AutoRandomTag {
-		field.DefaultValue = ""
-
-		sqlType := "bigint"
-		sqlType += " identity"
-		return true, sqlType
-	}
-
-	return false, ""
-}
-
-func identitySeed(field *schema.Field) string {
-	if seed := strings.TrimSpace(field.TagSettings["AUTO_INCREMENT"]); seed != "" {
-		return seed
-	}
-	tag := field.StructField.Tag.Get("gorm")
-	if idx := strings.Index(tag, "AUTO_INCREMENT:"); idx >= 0 {
-		rest := tag[idx+len("AUTO_INCREMENT:"):]
-		if semi := strings.Index(rest, ";"); semi >= 0 {
-			rest = rest[:semi]
-		}
-		return strings.TrimSpace(rest)
-	}
-	return ""
-}
-
-func (dialector Dialector) getSchemaIntAndUnitType(field *schema.Field) string {
-	if autoRandom, typeString := autoRandomType(field); autoRandom {
-		return typeString
-	}
-
-	constraint := func(sqlType string) string {
-		if field.AutoIncrement {
-			if seed := identitySeed(field); seed != "" {
-				sqlType += " identity(" + seed + ",1)"
-			} else {
-				sqlType += " identity"
-			}
-		}
-		return sqlType
-	}
-
-	switch {
-	case field.Size <= 8:
-		return constraint("tinyint")
-	case field.Size <= 16:
-		return constraint("smallint")
-	case field.Size <= 24:
-		return constraint("int")
-	case field.Size <= 32:
-		return constraint("int")
-	default:
-		return constraint("bigint")
-	}
-}
-
-func (dialector Dialector) getSchemaCustomType(field *schema.Field) string {
-	sqlType := strings.ToLower(string(field.DataType))
-
-	switch sqlType {
-	case "mediumint":
-		sqlType = "int"
-	case "tinyblob", "mediumblob", "longblob", "varbinary", "binary":
-		sqlType = "blob"
-	}
-
-	if field.AutoIncrement && !strings.Contains(sqlType, " identity") {
-		sqlType += " identity"
-	}
-
-	return sqlType
-}
-
-func (dialector Dialector) SavePoint(tx *gorm.DB, name string) error {
-	return tx.Exec("SAVEPOINT " + name).Error
-}
-
-func (dialector Dialector) RollbackTo(tx *gorm.DB, name string) error {
-	return tx.Exec("ROLLBACK TO SAVEPOINT " + name).Error
-}
-
-// checkVersion newer or equal returns true, old returns false
+// checkVersion reports whether newVersion is newer than or equal to oldVersion.
 func checkVersion(newVersion, oldVersion string) bool {
 	if newVersion == oldVersion {
 		return true
 	}
-
-	var (
-		versionTrimmerRegexp = regexp.MustCompile(`^(\d+).*$`)
-
-		newVersions = strings.Split(newVersion, ".")
-		oldVersions = strings.Split(oldVersion, ".")
-	)
+	versionTrimmer := regexp.MustCompile(`^(\d+).*$`)
+	newVersions := strings.Split(newVersion, ".")
+	oldVersions := strings.Split(oldVersion, ".")
 	for idx, nv := range newVersions {
 		if len(oldVersions) <= idx {
 			return true
 		}
-
-		nvi, _ := strconv.Atoi(versionTrimmerRegexp.ReplaceAllString(nv, "$1"))
-		ovi, _ := strconv.Atoi(versionTrimmerRegexp.ReplaceAllString(oldVersions[idx], "$1"))
+		nvi, _ := strconv.Atoi(versionTrimmer.ReplaceAllString(nv, "$1"))
+		ovi, _ := strconv.Atoi(versionTrimmer.ReplaceAllString(oldVersions[idx], "$1"))
 		if nvi == ovi {
 			continue
 		}
 		return nvi > ovi
 	}
-
 	return false
+}
+
+// SavePoint creates a named savepoint in the current transaction.
+func SavePoint(db *gorm.DB, name string) error {
+	return db.Exec("SAVEPOINT " + name).Error
+}
+
+// RollbackTo rolls back to a named savepoint.
+func RollbackTo(db *gorm.DB, name string) error {
+	return db.Exec("ROLLBACK TO SAVEPOINT " + name).Error
+}
+
+// WarnIfServerVersionBelowRecommended logs a warning when the server is older than minServerVersion.
+func WarnIfServerVersionBelowRecommended(db *gorm.DB) {
+	if db == nil {
+		return
+	}
+	var raw string
+	if err := db.DB().QueryRow("select version()").Scan(&raw); err != nil {
+		return
+	}
+	version := parseServerVersion(raw)
+	if version != "" && !checkVersion(version, minServerVersion) {
+		log.Printf("xugu server %s is below recommended %s", version, minServerVersion)
+	}
 }

@@ -1,6 +1,9 @@
 # xugu-gorm
 
-虚谷数据库的 [GORM v2](https://gorm.io) 方言包（`gorm.io/gorm`）。
+虚谷数据库的 [GORM v1](https://github.com/jinzhu/gorm) 方言包（`github.com/jinzhu/gorm v1.9.10`）。
+
+> 本分支 `v1.9.10-xugu` 面向 **jinzhu/gorm**（GORM 第一代）。  
+> GORM v2（`gorm.io/gorm`）请使用分支 `v1.25.12-xugu`。
 
 ## 模块与包
 
@@ -12,19 +15,10 @@
 
 ## 安装
 
-按你项目使用的 **GORM 框架版本** 选择对应 tag（分支与 tag 一一对应，见 [TESTING.md](./TESTING.md)）：
-
 ```bash
-# GORM v1.25.12（当前主分支 v1.25.12-xugu）
-go get github.com/Xugu-Open-Source/xugu-gorm/xggorm@v1.25.12-xugu
-
-# GORM v1.20.x（分支 v1.20.0-xugu）
-go get github.com/Xugu-Open-Source/xugu-gorm/xggorm@v1.20.0-xugu
-
+go get github.com/Xugu-Open-Source/xugu-gorm/xggorm@v1.9.10-xugu
 go get gitee.com/XuguDB/go-xugu-driver@latest
 ```
-
-⚠️ 请勿对生产环境使用 `@latest` 或 `main`，除非你明确知道当前默认指向哪个 GORM 版本。
 
 ## 使用
 
@@ -32,15 +26,13 @@ go get gitee.com/XuguDB/go-xugu-driver@latest
 package main
 
 import (
-	"gorm.io/gorm"
-
+	"github.com/jinzhu/gorm"
 	xggorm "github.com/Xugu-Open-Source/xugu-gorm/xggorm"
-	_ "gitee.com/XuguDB/go-xugu-driver" // 注册 database/sql 驱动名 "xugu"
 )
 
 func main() {
 	dsn := "IP=127.0.0.1;DB=SYSTEM;User=SYSDBA;PWD=SYSDBA;Port=5138"
-	db, err := gorm.Open(xggorm.Open(dsn), &gorm.Config{})
+	db, err := xggorm.Open(dsn)
 	if err != nil {
 		panic(err)
 	}
@@ -50,27 +42,38 @@ func main() {
 
 说明：
 
-- import 路径为 `github.com/Xugu-Open-Source/xugu-gorm/xggorm`，建议别名 `xggorm`，与包名一致。
-- 本机 Linux 且 `IP=localhost` 时，驱动会自动尝试 UDS（`/tmp/.s.XGSQL.<port>`），不存在则回退 TCP。
-- 依赖 GORM 版本见根目录 `go.mod`（当前 `gorm.io/gorm v1.25.12`）。
+- blank import `xggorm` 会在 `init()` 中注册 `"xugu"` 方言，也可使用 `xggorm.Open(dsn)`。
+- Upsert 请使用 `xggorm.MergeCreate`（GORM v1 无 `clause.OnConflict`）。
+- 事务保存点：`xggorm.SavePoint` / `xggorm.RollbackTo`。
+
+### Upsert 示例
+
+```go
+err := xggorm.MergeCreate(db, &product, xggorm.MergeOptions{
+	ConflictColumns: []string{"sku"},
+	UpdateColumns:   []string{"stock", "price"},
+})
+```
 
 ## 本地开发
 
 ```bash
 git clone https://github.com/Xugu-Open-Source/xugu-gorm.git
 cd xugu-gorm
+git checkout v1.9.10-xugu
 go build ./...
+go test ./xggorm/ -count=1 -v
 ```
 
 ## 测试
 
-见 [TESTING.md](./TESTING.md)。快速命令：
-
 ```powershell
-.\scripts\test-unit.ps1          # 单元测试
-.\scripts\test-integration.ps1     # 公共集成（需 XUGU_TEST_DSN）
-.\scripts\test-gorm125.ps1       # 公共 + GORM 1.25 专属
-.\scripts\test-gorm120.ps1       # 公共 + GORM 1.20 骨架
+# 单元测试
+go test ./xggorm/ -count=1 -v
+
+# 集成测试（需 XUGU_TEST_DSN）
+$env:XUGU_TEST_DSN="IP=127.0.0.1;DB=SYSTEM;User=SYSDBA;PWD=SYSDBA;Port=5138"
+go test ./xggorm/ -tags=integration -count=1 -v
 ```
 
 ## 已知问题
