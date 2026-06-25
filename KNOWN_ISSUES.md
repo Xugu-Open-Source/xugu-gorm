@@ -1,6 +1,6 @@
-# xggorm 已知问题记录（GORM v1.9.11）
+# xggorm 已知问题记录（GORM v1.9.12）
 
-审查基准：分支 `v1.9.11-xugu`（自 `v1.9.10-xugu` 升级）。
+审查基准：分支 `v1.9.12-xugu`（自 `v1.9.11-xugu` 升级）。
 
 ## 进行中
 
@@ -15,10 +15,11 @@
 - GORM v1 无 `clause.OnConflict`，请使用 `xggorm.MergeCreate`。
 - 批量 Upsert 超过 256 行需应用层分批。
 
-### 3. v1.9.10 → v1.9.11 差异
+### 3. v1.9.11 → v1.9.12 差异
 
-- jinzhu/gorm v1.9.11 为补丁版本，方言接口与 v1.9.10 兼容，无需接口层重写。
-- 若 `go get` 后 `dialect: common`，请确认 blank import `xggorm` 且 `go.mod` 锁定 `v1.9.11-xugu` 分支。
+- `Dialect` 新增 `LastInsertIDOutputInterstitial`（MSSQL `OUTPUT` 路径）；虚谷返回空字符串，沿用驱动 `LastInsertId`。
+- `LimitAndOffsetSQL` 签名改为 `(string, error)`，非法 limit/offset 会返回错误。
+- 若 `go get` 后 `dialect: common`，请确认 blank import `xggorm` 且 `go.mod` 锁定 `v1.9.12-xugu` 分支。
 
 ## 自 v1.25.12 分支继承的虚谷语义
 

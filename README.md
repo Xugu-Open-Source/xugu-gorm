@@ -1,8 +1,8 @@
 # xugu-gorm
 
-虚谷数据库的 [GORM v1](https://github.com/jinzhu/gorm) 方言包（`github.com/jinzhu/gorm v1.9.11`）。
+虚谷数据库的 [GORM v1](https://github.com/jinzhu/gorm) 方言包（`github.com/jinzhu/gorm v1.9.12`）。
 
-> 本分支 `v1.9.11-xugu` 面向 **jinzhu/gorm**（GORM 第一代）。  
+> 本分支 `v1.9.12-xugu` 面向 **jinzhu/gorm**（GORM 第一代）。  
 > GORM v2（`gorm.io/gorm`）请使用分支 `v1.25.12-xugu`。
 
 ## 模块与包
@@ -16,7 +16,7 @@
 ## 安装
 
 ```bash
-go get github.com/Xugu-Open-Source/xugu-gorm/xggorm@v1.9.11-xugu
+go get github.com/Xugu-Open-Source/xugu-gorm/xggorm@v1.9.12-xugu
 go get gitee.com/XuguDB/go-xugu-driver@v1.0.12
 ```
 
@@ -63,7 +63,7 @@ err := xggorm.MergeCreate(db, &product, xggorm.MergeOptions{
 ```bash
 git clone https://github.com/Xugu-Open-Source/xugu-gorm.git
 cd xugu-gorm
-git checkout v1.9.11-xugu
+git checkout v1.9.12-xugu
 go build ./...
 go test ./xggorm/ -count=1 -v
 ```
@@ -77,14 +77,14 @@ go test ./xggorm/ -count=1 -v
 # 集成测试（需 XUGU_TEST_DSN）
 $env:XUGU_TEST_DSN="IP=127.0.0.1;DB=SYSTEM;User=SYSDBA;PWD=SYSDBA;Port=5138"
 go test ./xggorm/ -tags=integration -count=1 -v
-go test ./xggorm/ -tags="integration,gorm1911" -count=1 -v
+go test ./xggorm/ -tags="integration,gorm1912" -count=1 -v
 ```
 
 详见 [TESTING.md](./TESTING.md)。
 
 ## 示例
 
-见 [examples/v1.9.11-demo](./examples/v1.9.11-demo/)。
+见 [examples/v1.9.12-demo](./examples/v1.9.12-demo/)。
 
 ## 已知问题
 

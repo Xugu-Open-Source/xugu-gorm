@@ -386,12 +386,20 @@ func (s xugu) CurrentDatabase() (name string) {
 	return
 }
 
-func (xugu) LimitAndOffsetSQL(limit, offset interface{}) (sql string) {
+func (xugu) LimitAndOffsetSQL(limit, offset interface{}) (sql string, err error) {
 	if limit != nil {
-		if parsedLimit, err := strconv.ParseInt(fmt.Sprint(limit), 0, 0); err == nil && parsedLimit >= 0 {
+		parsedLimit, err := strconv.ParseInt(fmt.Sprint(limit), 0, 0)
+		if err != nil {
+			return "", err
+		}
+		if parsedLimit >= 0 {
 			sql += fmt.Sprintf(" LIMIT %d", parsedLimit)
 			if offset != nil {
-				if parsedOffset, err := strconv.ParseInt(fmt.Sprint(offset), 0, 0); err == nil && parsedOffset >= 0 {
+				parsedOffset, err := strconv.ParseInt(fmt.Sprint(offset), 0, 0)
+				if err != nil {
+					return "", err
+				}
+				if parsedOffset >= 0 {
 					sql += fmt.Sprintf(" OFFSET %d", parsedOffset)
 				}
 			}
@@ -402,6 +410,11 @@ func (xugu) LimitAndOffsetSQL(limit, offset interface{}) (sql string) {
 
 func (xugu) SelectFromDummyTable() string {
 	return "FROM DUAL"
+}
+
+func (xugu) LastInsertIDOutputInterstitial(tableName, columnName string, columns []string) string {
+	// Xugu uses driver LastInsertId; no MSSQL-style OUTPUT clause.
+	return ""
 }
 
 func (xugu) LastInsertIDReturningSuffix(tableName, columnName string) string {

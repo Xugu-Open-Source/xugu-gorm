@@ -38,6 +38,31 @@ func TestDefaultValueStr(t *testing.T) {
 	assert.Equal(t, "VALUES()", d.DefaultValueStr())
 }
 
+func TestLastInsertIDOutputInterstitial(t *testing.T) {
+	d := newTestDialect()
+	assert.Equal(t, "", d.LastInsertIDOutputInterstitial("users", "`id`", []string{"`name`"}))
+	assert.Equal(t, "", d.LastInsertIDOutputInterstitial("users", "`id`", nil))
+}
+
+func TestLastInsertIDReturningSuffix(t *testing.T) {
+	d := newTestDialect()
+	assert.Equal(t, "", d.LastInsertIDReturningSuffix("users", "id"))
+}
+
+func TestLimitAndOffsetSQL(t *testing.T) {
+	d := newTestDialect()
+	sql, err := d.LimitAndOffsetSQL(10, 5)
+	require.NoError(t, err)
+	assert.Equal(t, " LIMIT 10 OFFSET 5", sql)
+
+	sql, err = d.LimitAndOffsetSQL(3, nil)
+	require.NoError(t, err)
+	assert.Equal(t, " LIMIT 3", sql)
+
+	_, err = d.LimitAndOffsetSQL("bad", nil)
+	assert.Error(t, err)
+}
+
 func TestCheckVersion(t *testing.T) {
 	assert.True(t, checkVersion("1.25.12", "1.20.0"))
 	assert.True(t, checkVersion("1.20.0", "1.20.0"))

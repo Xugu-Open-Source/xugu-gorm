@@ -7,4 +7,4 @@ Write-Host ""
 & (Join-Path $PSScriptRoot "test-integration.ps1")
 
 Write-Host ""
-& (Join-Path $PSScriptRoot "test-gorm1911.ps1")
+& (Join-Path $PSScriptRoot "test-gorm1912.ps1")

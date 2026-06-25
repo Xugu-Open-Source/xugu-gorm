@@ -1,4 +1,4 @@
-//go:build integration && gorm1911
+//go:build integration && gorm1912
 
 package xggorm
 
@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestIntegration_Gorm1911_SmokeCRUD(t *testing.T) {
+func TestIntegration_Gorm1912_SmokeCRUD(t *testing.T) {
 	db := openTestDB(t)
 
 	type logRow struct {
@@ -20,13 +20,13 @@ func TestIntegration_Gorm1911_SmokeCRUD(t *testing.T) {
 
 	setupTable(t, db, &logRow{})
 
-	row := logRow{Message: "gorm1911-smoke", Level: 1}
+	row := logRow{Message: "gorm1912-smoke", Level: 1}
 	require.NoError(t, db.Create(&row).Error)
 	require.NotZero(t, row.ID)
 
 	var found logRow
 	require.NoError(t, db.First(&found, row.ID).Error)
-	assert.Equal(t, "gorm1911-smoke", found.Message)
+	assert.Equal(t, "gorm1912-smoke", found.Message)
 
 	require.NoError(t, db.Model(&found).Update("level", 2).Error)
 	var updated logRow

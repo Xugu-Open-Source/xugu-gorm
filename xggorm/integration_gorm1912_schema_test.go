@@ -1,4 +1,4 @@
-//go:build integration && gorm1911
+//go:build integration && gorm1912
 
 package xggorm
 
