@@ -200,6 +200,13 @@ type integrationPendingConstraint struct {
 
 func (integrationPendingConstraint) TableName() string { return "xggorm_it_pending_constraint" }
 
+type integrationUniquePath struct {
+	ID   int64  `gorm:"primaryKey;autoIncrement"`
+	Code string `gorm:"size:32;uniqueIndex:uk_unique_path;not null"`
+}
+
+func (integrationUniquePath) TableName() string { return "xggorm_it_unique_path" }
+
 // integrationArticle for index/query clause tests.
 type integrationArticle struct {
 	ID      int64   `gorm:"primaryKey;autoIncrement"`
