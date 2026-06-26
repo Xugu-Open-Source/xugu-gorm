@@ -1,9 +1,11 @@
 package xggorm
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"math"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -15,12 +17,15 @@ import (
 	"gorm.io/gorm/logger"
 	"gorm.io/gorm/migrator"
 	"gorm.io/gorm/schema"
-	"gorm.io/gorm/utils"
 )
 
 const (
-	AutoRandomTag = "auto_random()" // Treated as an auto_random field for tidb
+	AutoRandomTag     = "auto_random()" // TiDB tag; mapped to Xugu identity on migrate
+	maxMergeBatchRows = 256
+	minServerVersion  = "12.0.0"
 )
+
+var serverVersionRegexp = regexp.MustCompile(`(\d+\.\d+\.\d+)`)
 
 type Config struct {
 	DriverName               string
@@ -29,7 +34,7 @@ type Config struct {
 	Conn                     gorm.ConnPool
 	DefaultStringSize        uint
 	DefaultDatetimePrecision *int
-	DisableWithReturning     bool
+	DisableWithReturning     bool // reserved: Xugu RETURNING not supported yet; keeps WithReturning false
 	DisableDatetimePrecision bool
 	DontSupportRenameIndex   bool
 	DontSupportRenameColumn  bool
@@ -39,18 +44,7 @@ type Dialector struct {
 	*Config
 }
 
-var (
-	// CreateClauses create clauses
-	CreateClauses = []string{"INSERT", "VALUES"}
-	// QueryClauses query clauses
-	QueryClauses = []string{}
-	// UpdateClauses update clauses
-	UpdateClauses = []string{"UPDATE", "SET", "WHERE", "ORDER BY", "LIMIT"}
-	// DeleteClauses delete clauses
-	DeleteClauses = []string{"DELETE", "FROM", "WHERE", "ORDER BY", "LIMIT"}
-
-	defaultDatetimePrecision = 3
-)
+var defaultDatetimePrecision = 3
 
 func Open(dsn string) gorm.Dialector {
 	return &Dialector{Config: &Config{DSN: dsn}}
@@ -64,7 +58,6 @@ func (dialector Dialector) Name() string {
 	return "xugu"
 }
 
-// NowFunc return now func
 func (dialector Dialector) NowFunc(n int) func() time.Time {
 	return func() time.Time {
 		round := time.Second / time.Duration(math.Pow10(n))
@@ -73,17 +66,19 @@ func (dialector Dialector) NowFunc(n int) func() time.Time {
 }
 
 func (dialector Dialector) Apply(config *gorm.Config) error {
-	if config.NowFunc != nil {
-		return nil
-	}
-
-	if dialector.DefaultDatetimePrecision == nil {
-		dialector.DefaultDatetimePrecision = &defaultDatetimePrecision
-	}
-	// while maintaining the readability of the code, separate the business logic from
-	// the general part and leave it to the function to do it here.
-	config.NowFunc = dialector.NowFunc(*dialector.DefaultDatetimePrecision)
+	dialector.applyNowFunc(config)
 	return nil
+}
+
+func (dialector Dialector) applyNowFunc(config *gorm.Config) {
+	if config == nil || config.NowFunc != nil {
+		return
+	}
+	precision := defaultDatetimePrecision
+	if dialector.DefaultDatetimePrecision != nil {
+		precision = *dialector.DefaultDatetimePrecision
+	}
+	config.NowFunc = dialector.NowFunc(precision)
 }
 
 func (dialector Dialector) Initialize(db *gorm.DB) (err error) {
@@ -95,6 +90,8 @@ func (dialector Dialector) Initialize(db *gorm.DB) (err error) {
 		dialector.DefaultDatetimePrecision = &defaultDatetimePrecision
 	}
 
+	dialector.applyNowFunc(db.Config)
+
 	if dialector.Conn != nil {
 		db.ConnPool = dialector.Conn
 	} else {
@@ -104,55 +101,37 @@ func (dialector Dialector) Initialize(db *gorm.DB) (err error) {
 		}
 	}
 
-	withReturning := false
-
-	// register callbacks
+	// Xugu does not support RETURNING yet; WithReturning stays false even when DisableWithReturning is false.
 	callbackConfig := &callbacks.Config{
-		CreateClauses: CreateClauses,
-		QueryClauses:  QueryClauses,
-		UpdateClauses: UpdateClauses,
-		DeleteClauses: DeleteClauses,
+		WithReturning: false,
 	}
-
-	if !dialector.Config.DisableWithReturning && withReturning {
-		callbackConfig.LastInsertIDReversed = true
-
-		if !utils.Contains(callbackConfig.CreateClauses, "RETURNING") {
-			callbackConfig.CreateClauses = append(callbackConfig.CreateClauses, "RETURNING")
-		}
-
-		if !utils.Contains(callbackConfig.UpdateClauses, "RETURNING") {
-			callbackConfig.UpdateClauses = append(callbackConfig.UpdateClauses, "RETURNING")
-		}
-
-		if !utils.Contains(callbackConfig.DeleteClauses, "RETURNING") {
-			callbackConfig.DeleteClauses = append(callbackConfig.DeleteClauses, "RETURNING")
-		}
-	}
-
 	callbacks.RegisterDefaultCallbacks(db, callbackConfig)
 	db.Callback().Create().Replace("gorm:create", dialector.createWithMerge(callbackConfig))
 
 	for k, v := range dialector.ClauseBuilders() {
 		db.ClauseBuilders[k] = v
 	}
-	return
+
+	if pool, ok := db.ConnPool.(*sql.DB); ok && dialector.ServerVersion == "" {
+		var raw string
+		if err := pool.QueryRowContext(context.Background(), "select version()").Scan(&raw); err == nil {
+			dialector.ServerVersion = parseServerVersion(raw)
+		}
+	}
+	if dialector.ServerVersion != "" && !checkVersion(dialector.ServerVersion, minServerVersion) && db.Logger != nil {
+		db.Logger.Warn(context.Background(), "xugu server %s is below recommended %s", dialector.ServerVersion, minServerVersion)
+	}
+	return nil
 }
 
 const (
-	// ClauseOnConflict for clause.ClauseBuilder ON CONFLICT key
 	ClauseOnConflict = "ON CONFLICT"
-	// ClauseValues for clause.ClauseBuilder VALUES key
-	ClauseValues = "VALUES"
-	// ClauseFor for clause.ClauseBuilder FOR key
-	ClauseFor = "FOR"
+	ClauseValues     = "VALUES"
 )
 
 func (dialector Dialector) ClauseBuilders() map[string]clause.ClauseBuilder {
-	clauseBuilders := map[string]clause.ClauseBuilder{
+	return map[string]clause.ClauseBuilder{
 		ClauseOnConflict: func(c clause.Clause, builder clause.Builder) {
-			// xugu does not support ON CONFLICT/ON DUPLICATE syntax.
-			// Upsert is implemented in create callback via MERGE INTO.
 			_ = c
 			_ = builder
 		},
@@ -164,8 +143,6 @@ func (dialector Dialector) ClauseBuilders() map[string]clause.ClauseBuilder {
 			c.Build(builder)
 		},
 	}
-
-	return clauseBuilders
 }
 
 func (dialector Dialector) createWithMerge(config *callbacks.Config) func(db *gorm.DB) {
@@ -199,6 +176,10 @@ func (dialector Dialector) createWithMerge(config *callbacks.Config) func(db *go
 			return
 		}
 
+		if db.DryRun || db.Error != nil {
+			return
+		}
+
 		result, err := db.Statement.ConnPool.ExecContext(
 			db.Statement.Context, db.Statement.SQL.String(), db.Statement.Vars...,
 		)
@@ -208,9 +189,8 @@ func (dialector Dialector) createWithMerge(config *callbacks.Config) func(db *go
 		}
 
 		db.RowsAffected, _ = result.RowsAffected()
-		if db.Statement.Result != nil {
-			db.Statement.Result.Result = result
-			db.Statement.Result.RowsAffected = db.RowsAffected
+		if insertID, err := result.LastInsertId(); err == nil && insertID > 0 {
+			applyLastInsertID(db, config, insertID)
 		}
 	}
 }
@@ -222,6 +202,9 @@ func (dialector Dialector) buildMergeIntoSQL(
 ) error {
 	if len(values.Columns) == 0 || len(values.Values) == 0 {
 		return gorm.ErrInvalidData
+	}
+	if len(values.Values) > maxMergeBatchRows {
+		return fmt.Errorf("xugu merge: batch size %d exceeds limit %d", len(values.Values), maxMergeBatchRows)
 	}
 
 	conflictColumns := onConflict.Columns
@@ -386,8 +369,54 @@ func (dialector Dialector) QuoteTo(writer clause.Writer, str string) {
 	writer.WriteByte('`')
 }
 
-type localTimeInterface interface {
-	In(loc *time.Location) time.Time
+func parseServerVersion(raw string) string {
+	if m := serverVersionRegexp.FindStringSubmatch(raw); len(m) > 1 {
+		return m[1]
+	}
+	return strings.TrimSpace(raw)
+}
+
+func applyLastInsertID(db *gorm.DB, config *callbacks.Config, insertID int64) {
+	if db.Statement.Schema == nil {
+		return
+	}
+	pkField := db.Statement.Schema.PrioritizedPrimaryField
+	if pkField == nil || (!pkField.AutoIncrement && !pkField.HasDefaultValue) {
+		return
+	}
+
+	switch db.Statement.ReflectValue.Kind() {
+	case reflect.Slice, reflect.Array:
+		if config != nil && config.LastInsertIDReversed {
+			for i := db.Statement.ReflectValue.Len() - 1; i >= 0; i-- {
+				rv := db.Statement.ReflectValue.Index(i)
+				if reflect.Indirect(rv).Kind() != reflect.Struct {
+					break
+				}
+				if _, isZero := pkField.ValueOf(rv); isZero {
+					db.AddError(pkField.Set(rv, insertID))
+					insertID--
+				}
+			}
+		} else {
+			for i := 0; i < db.Statement.ReflectValue.Len(); i++ {
+				rv := db.Statement.ReflectValue.Index(i)
+				if reflect.Indirect(rv).Kind() != reflect.Struct {
+					break
+				}
+				if _, isZero := pkField.ValueOf(rv); isZero {
+					db.AddError(pkField.Set(rv, insertID))
+					insertID++
+				}
+			}
+		}
+	case reflect.Struct:
+		if insertID > 0 {
+			if _, isZero := pkField.ValueOf(db.Statement.ReflectValue); isZero {
+				db.AddError(pkField.Set(db.Statement.ReflectValue, insertID))
+			}
+		}
+	}
 }
 
 func (dialector Dialector) Explain(sql string, vars ...interface{}) string {
@@ -417,11 +446,9 @@ func (dialector Dialector) getSchemaFloatType(field *schema.Field) string {
 	if field.Precision > 0 {
 		return fmt.Sprintf("numeric(%d, %d)", field.Precision, field.Scale)
 	}
-
 	if field.Size <= 32 {
 		return "float"
 	}
-
 	return "double"
 }
 
@@ -432,9 +459,8 @@ func (dialector Dialector) getSchemaStringType(field *schema.Field) string {
 			size = int(dialector.DefaultStringSize)
 		} else {
 			hasIndex := field.TagSettings["INDEX"] != "" || field.TagSettings["UNIQUE"] != ""
-			// TEXT, GEOMETRY or JSON column can't have a default value
 			if field.PrimaryKey || field.HasDefaultValue || hasIndex {
-				size = 191 // utf8mb4
+				size = 191
 			}
 		}
 	}
@@ -442,64 +468,62 @@ func (dialector Dialector) getSchemaStringType(field *schema.Field) string {
 	if size >= 65536 && size <= int(math.Pow(2, 24)) {
 		return "clob"
 	}
-
 	if size > int(math.Pow(2, 24)) || size <= 0 {
 		return "clob"
 	}
-
 	return fmt.Sprintf("varchar(%d)", size)
 }
 
 func (dialector Dialector) getSchemaTimeType(field *schema.Field) string {
-	if !dialector.DisableDatetimePrecision && field.Precision == 0 {
-		field.Precision = *dialector.DefaultDatetimePrecision
+	precision := field.Precision
+	if !dialector.DisableDatetimePrecision && precision == 0 {
+		precision = *dialector.DefaultDatetimePrecision
 	}
 
-	var precision string
-	if field.Precision > 0 {
-		precision = fmt.Sprintf("(%d)", field.Precision)
+	var precisionSQL string
+	if precision > 0 {
+		precisionSQL = fmt.Sprintf("(%d)", precision)
 	}
-
 	if field.NotNull || field.PrimaryKey {
-		return "datetime" + precision
+		return "datetime" + precisionSQL
 	}
-	return "datetime" + precision + " NULL"
+	return "datetime" + precisionSQL + " NULL"
 }
 
 func (dialector Dialector) getSchemaBytesType(field *schema.Field) string {
-	if field.Size > 0 && field.Size < 65536 {
-		return fmt.Sprintf("varbinary(%d)", field.Size)
-	}
-
-	if field.Size >= 65536 && field.Size <= int(math.Pow(2, 24)) {
-		return "mediumblob"
-	}
-
-	return "longblob"
+	return "blob"
 }
 
-// autoRandomType
-// field.DataType MUST be `schema.Int` or `schema.Uint`
-// Judgement logic:
-// 1. Is PrimaryKey;
-// 2. Has default value;
-// 3. Default value is "auto_random()";
-// 4. IGNORE the field.Size, it MUST be bigint;
-// 5. CLEAR the default tag, and return true;
-// 6. Otherwise, return false.
 func autoRandomType(field *schema.Field) (bool, string) {
 	if field.PrimaryKey && field.HasDefaultValue &&
 		strings.ToLower(strings.TrimSpace(field.DefaultValue)) == AutoRandomTag {
 		field.DefaultValue = ""
-
-		sqlType := "bigint"
-		if field.DataType == schema.Uint {
-		}
-		sqlType += " auto_random"
-		return true, sqlType
+		return true, "bigint identity"
 	}
-
 	return false, ""
+}
+
+var identitySeedRegexp = regexp.MustCompile(`^\d+$`)
+
+func identitySeed(field *schema.Field) string {
+	if seed := strings.TrimSpace(field.TagSettings["AUTO_INCREMENT"]); seed != "" {
+		if identitySeedRegexp.MatchString(seed) {
+			return seed
+		}
+		return ""
+	}
+	tag := field.StructField.Tag.Get("gorm")
+	if idx := strings.Index(tag, "AUTO_INCREMENT:"); idx >= 0 {
+		rest := tag[idx+len("AUTO_INCREMENT:"):]
+		if semi := strings.Index(rest, ";"); semi >= 0 {
+			rest = rest[:semi]
+		}
+		rest = strings.TrimSpace(rest)
+		if identitySeedRegexp.MatchString(rest) {
+			return rest
+		}
+	}
+	return ""
 }
 
 func (dialector Dialector) getSchemaIntAndUnitType(field *schema.Field) string {
@@ -508,13 +532,9 @@ func (dialector Dialector) getSchemaIntAndUnitType(field *schema.Field) string {
 	}
 
 	constraint := func(sqlType string) string {
-		if field.DataType == schema.Uint {
-		}
 		if field.AutoIncrement {
-			parts := strings.Split(field.StructField.Tag.Get("gorm"), "AUTO_INCREMENT")
-			if len(parts) >= 2 {
-				values := strings.Split(parts[1], ";")[0]
-				sqlType += " identity(" + values[1:] + ",1)"
+			if seed := identitySeed(field); seed != "" {
+				sqlType += " identity(" + seed + ",1)"
 			} else {
 				sqlType += " identity"
 			}
@@ -528,7 +548,7 @@ func (dialector Dialector) getSchemaIntAndUnitType(field *schema.Field) string {
 	case field.Size <= 16:
 		return constraint("smallint")
 	case field.Size <= 24:
-		return constraint("mediumint")
+		return constraint("int")
 	case field.Size <= 32:
 		return constraint("int")
 	default:
@@ -537,40 +557,60 @@ func (dialector Dialector) getSchemaIntAndUnitType(field *schema.Field) string {
 }
 
 func (dialector Dialector) getSchemaCustomType(field *schema.Field) string {
-	sqlType := string(field.DataType)
+	sqlType := strings.ToLower(string(field.DataType))
 
-	if field.AutoIncrement && !strings.Contains(strings.ToLower(sqlType), " auto_increment") {
-		sqlType += " identity"
+	switch sqlType {
+	case "mediumint":
+		sqlType = "int"
+	case "tinyblob", "mediumblob", "longblob", "varbinary", "binary":
+		sqlType = "blob"
 	}
 
+	if field.AutoIncrement && !strings.Contains(sqlType, " identity") {
+		sqlType += " identity"
+	}
 	return sqlType
 }
 
 func (dialector Dialector) SavePoint(tx *gorm.DB, name string) error {
+	if err := validateSavePointName(name); err != nil {
+		return err
+	}
 	return tx.Exec("SAVEPOINT " + name).Error
 }
 
 func (dialector Dialector) RollbackTo(tx *gorm.DB, name string) error {
+	if err := validateSavePointName(name); err != nil {
+		return err
+	}
 	return tx.Exec("ROLLBACK TO SAVEPOINT " + name).Error
 }
 
-// checkVersion newer or equal returns true, old returns false
+func validateSavePointName(name string) error {
+	if name == "" || len(name) > 128 {
+		return fmt.Errorf("xugu: invalid savepoint name")
+	}
+	for _, r := range name {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' {
+			continue
+		}
+		return fmt.Errorf("xugu: invalid savepoint name %q", name)
+	}
+	return nil
+}
+
 func checkVersion(newVersion, oldVersion string) bool {
 	if newVersion == oldVersion {
 		return true
 	}
 
-	var (
-		versionTrimmerRegexp = regexp.MustCompile(`^(\d+).*$`)
-
-		newVersions = strings.Split(newVersion, ".")
-		oldVersions = strings.Split(oldVersion, ".")
-	)
+	versionTrimmerRegexp := regexp.MustCompile(`^(\d+).*$`)
+	newVersions := strings.Split(newVersion, ".")
+	oldVersions := strings.Split(oldVersion, ".")
 	for idx, nv := range newVersions {
 		if len(oldVersions) <= idx {
 			return true
 		}
-
 		nvi, _ := strconv.Atoi(versionTrimmerRegexp.ReplaceAllString(nv, "$1"))
 		ovi, _ := strconv.Atoi(versionTrimmerRegexp.ReplaceAllString(oldVersions[idx], "$1"))
 		if nvi == ovi {
@@ -578,6 +618,5 @@ func checkVersion(newVersion, oldVersion string) bool {
 		}
 		return nvi > ovi
 	}
-
 	return false
 }
