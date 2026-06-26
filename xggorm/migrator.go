@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -23,7 +24,7 @@ var typeAliasMap = map[string][]string{
 	"uint":    {"bigint"},
 }
 
-// tableColumnMetaCache bridges ColumnTypes and MigrateColumn across separate Migrator instances (gorm v1.20.0).
+// tableColumnMetaCache bridges ColumnTypes and MigrateColumn across separate Migrator instances.
 var tableColumnMetaCache sync.Map
 
 type Migrator struct {
@@ -37,6 +38,62 @@ type columnMeta struct {
 	comment    string
 	defaultVal string
 	hasDefault bool
+	notNull    bool
+	hasNotNull bool
+}
+
+// xuguColumnType implements gorm.ColumnType (gorm.io/gorm v1.20.5+).
+type xuguColumnType struct {
+	name    string
+	dbType  string
+	meta    columnMeta
+	hasMeta bool
+	driver  *sql.ColumnType
+}
+
+func (c xuguColumnType) Name() string { return c.name }
+
+func (c xuguColumnType) DatabaseTypeName() string {
+	if c.dbType != "" {
+		return c.dbType
+	}
+	if c.driver != nil {
+		return c.driver.DatabaseTypeName()
+	}
+	return ""
+}
+
+func (c xuguColumnType) Length() (int64, bool) {
+	if c.driver != nil {
+		if l, ok := c.driver.Length(); ok {
+			return l, true
+		}
+	}
+	if c.dbType != "" {
+		if m := regFullDataType.FindStringSubmatch(strings.ToLower(c.dbType)); len(m) > 1 {
+			if n, err := strconv.ParseInt(m[1], 10, 64); err == nil {
+				return n, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func (c xuguColumnType) DecimalSize() (int64, int64, bool) {
+	if c.driver != nil {
+		return c.driver.DecimalSize()
+	}
+	return 0, 0, false
+}
+
+func (c xuguColumnType) Nullable() (bool, bool) {
+	if c.hasMeta && c.meta.hasNotNull {
+		return !c.meta.notNull, true
+	}
+	if c.driver != nil {
+		return c.driver.Nullable()
+	}
+	return false, false
 }
 
 func currentTable(stmt *gorm.Statement) clause.Table {
@@ -426,7 +483,7 @@ func (m Migrator) CreateIndex(value interface{}, name string) error {
 	})
 }
 
-func (m Migrator) ColumnTypes(value interface{}) (columnTypes []*sql.ColumnType, err error) {
+func (m Migrator) ColumnTypes(value interface{}) (columnTypes []gorm.ColumnType, err error) {
 	err = m.RunWithValue(value, func(stmt *gorm.Statement) error {
 		currentDatabase, table := m.CurrentSchema(stmt, stmt.Table)
 
@@ -447,14 +504,14 @@ func (m Migrator) ColumnTypes(value interface{}) (columnTypes []*sql.ColumnType,
 		metaByCol := make(map[string]columnMeta)
 		orderedColNames := make([]string, 0)
 		const columnTypeSQL = `
-select a.col_name, a.type_name, a.def_val, a.comments,
+select a.col_name, a.type_name, a.def_val, a.comments, a.not_null,
        max(case when b.cons_type = 'U' then 1 else 0 end) as is_unique
 from all_columns a
 left join all_constraints b
   on a.db_id = b.db_id and a.table_id = b.table_id and b.define = '"' || a.col_name || '"'
 where a.db_id = (select db_id from all_databases where db_name = ?)
   and a.table_id = (select table_id from all_tables where db_id = (select db_id from all_databases where db_name = ?) and table_name = ?)
-group by a.col_name, a.type_name, a.def_val, a.comments, a.col_no
+group by a.col_name, a.type_name, a.def_val, a.comments, a.not_null, a.col_no
 order by a.col_no`
 
 		metaRows, metaErr := m.DB.Raw(columnTypeSQL, currentDatabase, currentDatabase, table).Rows()
@@ -466,9 +523,10 @@ order by a.col_no`
 					typeName sql.NullString
 					defVal   sql.NullString
 					comments sql.NullString
+					notNull  sql.NullBool
 					isUnique sql.NullInt64
 				)
-				if scanErr := metaRows.Scan(&colName, &typeName, &defVal, &comments, &isUnique); scanErr != nil {
+				if scanErr := metaRows.Scan(&colName, &typeName, &defVal, &comments, &notNull, &isUnique); scanErr != nil {
 					return scanErr
 				}
 				meta := columnMeta{}
@@ -477,6 +535,10 @@ order by a.col_no`
 				}
 				if isUnique.Valid {
 					meta.unique = isUnique.Int64 > 0
+				}
+				if notNull.Valid {
+					meta.notNull = notNull.Bool
+					meta.hasNotNull = true
 				}
 				if defVal.Valid {
 					meta.defaultVal = defVal.String
@@ -503,26 +565,21 @@ order by a.col_no`
 		storeColumnMetaCache(m.DB, table, metaByCol)
 
 		seen := make(map[string]struct{}, len(orderedColNames)+len(driverByName))
-		appendColumn := func(name string) {
-			if c, ok := driverByName[name]; ok {
-				if _, dup := seen[name]; !dup {
-					columnTypes = append(columnTypes, c)
-					seen[name] = struct{}{}
-				}
+		appendColumn := func(name string, meta columnMeta, hasMeta bool, driver *sql.ColumnType) {
+			if _, dup := seen[name]; dup {
+				return
 			}
+			ct := xuguColumnType{name: name, dbType: meta.dbType, meta: meta, hasMeta: hasMeta, driver: driver}
+			columnTypes = append(columnTypes, ct)
+			seen[name] = struct{}{}
 		}
 		for _, colName := range orderedColNames {
-			appendColumn(colName)
+			meta := metaByCol[colName]
+			appendColumn(colName, meta, true, driverByName[colName])
 		}
-		for name, c := range driverByName {
+		for name, d := range driverByName {
 			if _, ok := seen[name]; !ok {
-				columnTypes = append(columnTypes, c)
-				seen[name] = struct{}{}
-			}
-		}
-		if len(columnTypes) == 0 {
-			for _, c := range driverByName {
-				columnTypes = append(columnTypes, c)
+				appendColumn(name, columnMeta{}, false, d)
 			}
 		}
 		if len(columnTypes) == 0 && metaErr != nil {
@@ -544,7 +601,7 @@ func (m Migrator) lookupColumnMeta(table, colName string) (columnMeta, bool) {
 	return columnMeta{}, false
 }
 
-func (m Migrator) MigrateColumn(value interface{}, field *schema.Field, columnType *sql.ColumnType) error {
+func (m Migrator) MigrateColumn(value interface{}, field *schema.Field, columnType gorm.ColumnType) error {
 	if columnType == nil || field == nil || field.Schema == nil {
 		return nil
 	}

@@ -1,6 +1,6 @@
 # xugu-gorm
 
-虚谷数据库 GORM 方言，分支 `v1.20.0-xugu` 适配 **GORM v1.20.0**（`gorm.io/gorm v1.20.0`）。
+虚谷数据库 GORM 方言，分支 `v1.20.5-xugu` 适配 **GORM v1.20.5**（`gorm.io/gorm v1.20.5`）。
 
 ## 使用
 

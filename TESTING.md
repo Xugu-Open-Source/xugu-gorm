@@ -1,6 +1,6 @@
-# xggorm 测试说明（v1.20.0-xugu）
+# xggorm 测试说明（v1.20.5-xugu）
 
-本分支适配 `gorm.io/gorm v1.20.0`。
+本分支适配 `gorm.io/gorm v1.20.5`。
 
 ## Build Tag
 
@@ -28,8 +28,8 @@ go test -tags=integration ./xggorm/ -v
 | `migrator_test.go` | Migrator 纯逻辑 |
 | `integration_*_test.go` | 连库 CRUD / Upsert / 迁移 / 事务 |
 
-## GORM v1.20.0 注意
+## GORM v1.20.5 注意
 
-- `ColumnTypes` 返回 `[]*sql.ColumnType`（驱动元数据）；unique/comment/default 等通过 `all_columns` 缓存供 `MigrateColumn` 使用。
-- 列注释通过 `COMMENT ON COLUMN` 迁移，不内联在 `CREATE TABLE` DDL 中。
+- `ColumnTypes` 返回 `[]gorm.ColumnType`（`xuguColumnType` 实现）；元数据主要来自 `all_columns`，并合并驱动 `*sql.ColumnType`。
+- 建表时列注释内联 `COMMENT '...'`；迁移改注释走 `COMMENT ON COLUMN`。
 - `GetTables()` 等扩展方法需 `db.Migrator().(xggorm.Migrator)` 类型断言。

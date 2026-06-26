@@ -5,7 +5,7 @@ go 1.20
 require (
 	gitee.com/XuguDB/go-xugu-driver v1.0.12
 	github.com/stretchr/testify v1.9.0
-	gorm.io/gorm v1.20.0
+	gorm.io/gorm v1.20.5
 )
 
 require (

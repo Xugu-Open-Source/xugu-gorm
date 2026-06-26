@@ -104,7 +104,7 @@ func TestIntegration_Migrator_CreateTableThenMigrate(t *testing.T) {
 	assert.True(t, db.Migrator().HasColumn(&integrationOrder{}, "code"))
 }
 
-// GORM v1.20.0 ColumnTypes 返回 *sql.ColumnType；驱动对 nullable/length 的报告因版本而异，此处做冒烟验证。
+// GORM v1.20.5 ColumnTypes 返回 gorm.ColumnType；驱动对 nullable/length 的报告因版本而异，此处做冒烟验证。
 func TestIntegration_ColumnTypes_DriverMetadata(t *testing.T) {
 	db := openTestDB(t)
 	setupTable(t, db, &integrationUser{})

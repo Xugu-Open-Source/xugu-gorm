@@ -71,6 +71,17 @@ func TestBuildXuguConstraint_ForeignKey(t *testing.T) {
 	require.Len(t, vars, 4)
 }
 
+func TestXuguColumnType_NullableFromMeta(t *testing.T) {
+	ct := xuguColumnType{
+		name:    "name",
+		hasMeta: true,
+		meta:    columnMeta{notNull: true, hasNotNull: true},
+	}
+	nullable, ok := ct.Nullable()
+	assert.True(t, ok)
+	assert.False(t, nullable)
+}
+
 func TestFullDataTypeOf_CommentAndNotNull(t *testing.T) {
 	d := newTestDialector()
 	db := &gorm.DB{Config: &gorm.Config{Dialector: d}}
