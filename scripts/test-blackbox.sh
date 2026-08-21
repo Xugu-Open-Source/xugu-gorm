@@ -18,8 +18,12 @@ module="github.com/Xugu-Open-Source/xugu-gorm"
 module_path="github.com/Xugu-Open-Source/xugu-gorm"
 timestamp="$(git -C "$root" show -s --format=%cI "$resolved_sha" | tr -d ':-' | sed -E 's/T([0-9]{6}).*/\1/; s/\+.*//')"
 version="v0.0.0-${timestamp}-${resolved_sha:0:12}"
-temp="$(mktemp -d)"
+temp="$(mktemp -d -p "${TEMP:-${TMP:-/tmp}}")"
 trap 'rm -rf "$temp"' EXIT
+proxy_url="file://$temp/proxy"
+if command -v cygpath >/dev/null 2>&1; then
+	proxy_url="file:///$(cygpath -m "$temp/proxy")"
+fi
 proxy="$temp/proxy/$module_path/@v"
 consumer="$temp/consumer"
 mkdir -p "$proxy" "$consumer"
@@ -38,9 +42,9 @@ if grep -Eq '^replace ' go.mod; then
 	echo "black-box go.mod must not contain a replace directive" >&2
 	exit 1
 fi
-GOWORK=off GOPROXY="file://$temp/proxy,${GOPROXY:-https://proxy.golang.org,direct}" go mod edit -require="$module@$version"
-GOWORK=off GOPROXY="file://$temp/proxy,${GOPROXY:-https://proxy.golang.org,direct}" go mod tidy
-module_json="$(GOWORK=off GOPROXY="file://$temp/proxy,${GOPROXY:-https://proxy.golang.org,direct}" go list -m -json "$module")"
+GOWORK=off GOPROXY="$proxy_url,${GOPROXY:-https://proxy.golang.org,direct}" go mod edit -require="$module@$version"
+GOWORK=off GOPROXY="$proxy_url,${GOPROXY:-https://proxy.golang.org,direct}" go mod tidy
+module_json="$(GOWORK=off GOPROXY="$proxy_url,${GOPROXY:-https://proxy.golang.org,direct}" go list -m -json "$module")"
 resolved_version="$(printf '%s\n' "$module_json" | awk -F'"' '/"Version"/ {print $4; exit}')"
 resolved_sum="$(printf '%s\n' "$module_json" | awk -F'"' '/"Sum"/ {print $4; exit}')"
 if [[ "$resolved_version" != "$version" || -z "$resolved_sum" ]]; then
@@ -49,8 +53,8 @@ if [[ "$resolved_version" != "$version" || -z "$resolved_sum" ]]; then
 fi
 printf 'candidate_sha=%s\nresolved_version=%s\nresolved_sum=%s\n' "$resolved_sha" "$resolved_version" "$resolved_sum"
 if [[ -n "${XUGU_TEST_DSN:-}" ]]; then
-	GOWORK=off GOPROXY="file://$temp/proxy,${GOPROXY:-https://proxy.golang.org,direct}" go test . -count=1 -v
+	GOWORK=off GOPROXY="$proxy_url,${GOPROXY:-https://proxy.golang.org,direct}" go test . -count=1 -v
 else
 	echo "==> exact-candidate black-box build only (XUGU_TEST_DSN not set)"
-	GOWORK=off GOPROXY="file://$temp/proxy,${GOPROXY:-https://proxy.golang.org,direct}" go test . -run '^$' -count=1
+	GOWORK=off GOPROXY="$proxy_url,${GOPROXY:-https://proxy.golang.org,direct}" go test . -run '^$' -count=1
 fi
