@@ -42,9 +42,9 @@ if grep -Eq '^replace ' go.mod; then
 	echo "black-box go.mod must not contain a replace directive" >&2
 	exit 1
 fi
-GOWORK=off GOPROXY="$proxy_url,${GOPROXY:-https://proxy.golang.org,direct}" go mod edit -require="$module@$version"
-GOWORK=off GOPROXY="$proxy_url,${GOPROXY:-https://proxy.golang.org,direct}" go mod tidy
-module_json="$(GOWORK=off GOPROXY="$proxy_url,${GOPROXY:-https://proxy.golang.org,direct}" go list -m -json "$module")"
+GOWORK=off GONOSUMDB="$module" GOPROXY="$proxy_url,${GOPROXY:-https://proxy.golang.org,direct}" go mod edit -require="$module@$version"
+GOWORK=off GONOSUMDB="$module" GOPROXY="$proxy_url,${GOPROXY:-https://proxy.golang.org,direct}" go mod tidy
+module_json="$(GOWORK=off GONOSUMDB="$module" GOPROXY="$proxy_url,${GOPROXY:-https://proxy.golang.org,direct}" go list -m -json "$module")"
 resolved_version="$(printf '%s\n' "$module_json" | awk -F'"' '/"Version"/ {print $4; exit}')"
 resolved_sum="$(printf '%s\n' "$module_json" | awk -F'"' '/"Sum"/ {print $4; exit}')"
 if [[ "$resolved_version" != "$version" || -z "$resolved_sum" ]]; then
@@ -53,8 +53,8 @@ if [[ "$resolved_version" != "$version" || -z "$resolved_sum" ]]; then
 fi
 printf 'candidate_sha=%s\nresolved_version=%s\nresolved_sum=%s\n' "$resolved_sha" "$resolved_version" "$resolved_sum"
 if [[ -n "${XUGU_TEST_DSN:-}" ]]; then
-	GOWORK=off GOPROXY="$proxy_url,${GOPROXY:-https://proxy.golang.org,direct}" go test . -count=1 -v
+	GOWORK=off GONOSUMDB="$module" GOPROXY="$proxy_url,${GOPROXY:-https://proxy.golang.org,direct}" go test . -count=1 -v
 else
 	echo "==> exact-candidate black-box build only (XUGU_TEST_DSN not set)"
-	GOWORK=off GOPROXY="$proxy_url,${GOPROXY:-https://proxy.golang.org,direct}" go test . -run '^$' -count=1
+	GOWORK=off GONOSUMDB="$module" GOPROXY="$proxy_url,${GOPROXY:-https://proxy.golang.org,direct}" go test . -run '^$' -count=1
 fi

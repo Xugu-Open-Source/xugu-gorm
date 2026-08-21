@@ -17,9 +17,7 @@ A XuGu GORM v1.9.10 baseline is releasable only when all three test layers pass 
 
 The black-box consumer must resolve the temporary candidate module with `GOWORK=off` and without a local `replace`. A source-tree test does not substitute for this release gate.
 
-If the configured Go proxy or checksum service is unavailable, set
-`GOPROXY=https://goproxy.cn,direct` and `GOSUMDB=off` for that one validation
-process. Do not persist this checksum override as a machine-wide default.
+The local candidate pseudo-version is exempted from the public checksum database only through process-scoped `GONOSUMDB=github.com/Xugu-Open-Source/xugu-gorm`; all other dependencies retain normal sumdb verification. Do not set `GOSUMDB=off`.
 
 ## CI
 
