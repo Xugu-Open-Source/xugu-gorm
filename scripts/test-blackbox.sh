@@ -15,7 +15,7 @@ if [[ "$resolved_sha" != "$XUGU_GORM_CANDIDATE_SHA" ]]; then
 fi
 
 module="github.com/Xugu-Open-Source/xugu-gorm"
-module_path="github.com/Xugu-Open-Source/xugu-gorm"
+module_path="github.com/!xugu-!open-!source/xugu-gorm"
 timestamp="$(git -C "$root" show -s --format=%cI "$resolved_sha" | tr -d ':-' | sed -E 's/T([0-9]{6}).*/\1/; s/\+.*//')"
 version="v0.0.0-${timestamp}-${resolved_sha:0:12}"
 temp="$(mktemp -d -p "${TEMP:-${TMP:-/tmp}}")"
