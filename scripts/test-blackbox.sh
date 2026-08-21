@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+: "${XUGU_GORM_CANDIDATE_SHA:?XUGU_GORM_CANDIDATE_SHA is required for black-box tests.}"
+
+if [[ ! "$XUGU_GORM_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+	echo "XUGU_GORM_CANDIDATE_SHA must be a full lowercase 40-character commit SHA" >&2
+	exit 2
+fi
+resolved_sha="$(git -C "$root" rev-parse "${XUGU_GORM_CANDIDATE_SHA}^{commit}")"
+if [[ "$resolved_sha" != "$XUGU_GORM_CANDIDATE_SHA" ]]; then
+	echo "candidate SHA did not resolve exactly" >&2
+	exit 2
+fi
+
+module="github.com/Xugu-Open-Source/xugu-gorm"
+module_path="github.com/Xugu-Open-Source/xugu-gorm"
+timestamp="$(git -C "$root" show -s --format=%cI "$resolved_sha" | tr -d ':-' | sed -E 's/T([0-9]{6}).*/\1/; s/\+.*//')"
+version="v0.0.0-${timestamp}-${resolved_sha:0:12}"
+temp="$(mktemp -d)"
+trap 'rm -rf "$temp"' EXIT
+proxy="$temp/proxy/$module_path/@v"
+consumer="$temp/consumer"
+mkdir -p "$proxy" "$consumer"
+printf '%s' "$version" > "$proxy/list"
+printf '{"Version":"%s","Time":"%s"}\n' "$version" "$(git -C "$root" show -s --format=%cI "$resolved_sha")" > "$proxy/$version.info"
+git -C "$root" show "$resolved_sha:go.mod" > "$proxy/$version.mod"
+git -C "$root" archive --format=zip --prefix="$module@$version/" "$resolved_sha" > "$proxy/$version.zip"
+cp -R "$root/tests/blackbox/." "$consumer/"
+cd "$consumer"
+
+if [[ -e go.work ]]; then
+	echo "black-box consumer must not contain a go.work file" >&2
+	exit 1
+fi
+if grep -Eq '^replace ' go.mod; then
+	echo "black-box go.mod must not contain a replace directive" >&2
+	exit 1
+fi
+GOWORK=off GOPROXY="file://$temp/proxy,${GOPROXY:-https://proxy.golang.org,direct}" go mod edit -require="$module@$version"
+GOWORK=off GOPROXY="file://$temp/proxy,${GOPROXY:-https://proxy.golang.org,direct}" go mod tidy
+module_json="$(GOWORK=off GOPROXY="file://$temp/proxy,${GOPROXY:-https://proxy.golang.org,direct}" go list -m -json "$module")"
+resolved_version="$(printf '%s\n' "$module_json" | awk -F'"' '/"Version"/ {print $4; exit}')"
+resolved_sum="$(printf '%s\n' "$module_json" | awk -F'"' '/"Sum"/ {print $4; exit}')"
+if [[ "$resolved_version" != "$version" || -z "$resolved_sum" ]]; then
+	echo "resolved module identity mismatch: version=$resolved_version sum=$resolved_sum" >&2
+	exit 1
+fi
+printf 'candidate_sha=%s\nresolved_version=%s\nresolved_sum=%s\n' "$resolved_sha" "$resolved_version" "$resolved_sum"
+if [[ -n "${XUGU_TEST_DSN:-}" ]]; then
+	GOWORK=off GOPROXY="file://$temp/proxy,${GOPROXY:-https://proxy.golang.org,direct}" go test . -count=1 -v
+else
+	echo "==> exact-candidate black-box build only (XUGU_TEST_DSN not set)"
+	GOWORK=off GOPROXY="file://$temp/proxy,${GOPROXY:-https://proxy.golang.org,direct}" go test . -run '^$' -count=1
+fi

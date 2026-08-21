@@ -2,8 +2,7 @@
 
 虚谷数据库的 [GORM v1](https://github.com/jinzhu/gorm) 方言包（`github.com/jinzhu/gorm v1.9.10`）。
 
-> 本分支 `v1.9.10-xugu` 面向 **jinzhu/gorm**（GORM 第一代）。  
-> GORM v2（`gorm.io/gorm`）请使用分支 `v1.25.12-xugu`。
+> 本候选仅面向 **github.com/jinzhu/gorm v1.9.10**（GORM 第一代），不包含或声明 GORM v2 语义。
 
 ## 模块与包
 
@@ -26,12 +25,15 @@ go get gitee.com/XuguDB/go-xugu-driver@latest
 package main
 
 import (
+	"os"
+
+	_ "gitee.com/XuguDB/go-xugu-driver"
 	"github.com/jinzhu/gorm"
 	xggorm "github.com/Xugu-Open-Source/xugu-gorm/xggorm"
 )
 
 func main() {
-	dsn := "IP=127.0.0.1;DB=SYSTEM;User=SYSDBA;PWD=SYSDBA;Port=5138"
+	dsn := os.Getenv("XUGU_DSN")
 	db, err := xggorm.Open(dsn)
 	if err != nil {
 		panic(err)
@@ -72,8 +74,12 @@ go test ./xggorm/ -count=1 -v
 go test ./xggorm/ -count=1 -v
 
 # 集成测试（需 XUGU_TEST_DSN）
-$env:XUGU_TEST_DSN="IP=127.0.0.1;DB=SYSTEM;User=SYSDBA;PWD=SYSDBA;Port=5138"
-go test ./xggorm/ -tags=integration -count=1 -v
+$env:XUGU_TEST_DSN="<Xugu DSN>"
+go test ./... -tags=integration -count=1 -v
+
+# 黑盒消费者测试（候选必须是完整 commit SHA）
+$env:XUGU_GORM_CANDIDATE_SHA="<full 40-character candidate SHA>"
+.\scripts\test-blackbox.ps1
 ```
 
 ## 已知问题

@@ -13,12 +13,13 @@ import (
 
 func openTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	dsn := os.Getenv("XUGU_TEST_DSN")
-	if dsn == "" {
-		t.Skip("XUGU_TEST_DSN not set")
-	}
-	db, err := Open(dsn)
+	db, err := Open(os.Getenv("XUGU_TEST_DSN"))
 	require.NoError(t, err)
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("close Xugu integration database: %v", err)
+		}
+	})
 	WarnIfServerVersionBelowRecommended(db)
 	return db
 }
@@ -31,19 +32,31 @@ func TestIntegration_OpenAndDialectName(t *testing.T) {
 func TestIntegration_AutoMigrateAndCRUD(t *testing.T) {
 	db := openTestDB(t)
 
-	type logRow struct {
-		ID      uint   `gorm:"primary_key;AUTO_INCREMENT"`
-		Message string `gorm:"size:128"`
-		Level   int
-	}
+	setupTable(t, db, &crudTestLog{})
 
-	setupTable(t, db, &logRow{})
-
-	row := logRow{Message: "gorm1910-smoke", Level: 1}
+	row := crudTestLog{Message: "gorm1910-smoke", Level: 1}
 	require.NoError(t, db.Create(&row).Error)
 	require.NotZero(t, row.ID)
 
-	var found logRow
+	var found crudTestLog
 	require.NoError(t, db.First(&found, row.ID).Error)
 	assert.Equal(t, "gorm1910-smoke", found.Message)
+}
+
+func TestIntegration_GeneratedKeysAndZeroValues(t *testing.T) {
+	db := openTestDB(t)
+	setupTable(t, db, &crudTestLog{})
+
+	zero := crudTestLog{}
+	normal := crudTestLog{Message: "non-zero", Level: 1}
+	require.NoError(t, db.Create(&zero).Error)
+	require.NoError(t, db.Create(&normal).Error)
+	require.NotZero(t, zero.ID)
+	require.NotZero(t, normal.ID)
+	assert.NotEqual(t, zero.ID, normal.ID)
+
+	var found crudTestLog
+	require.NoError(t, db.First(&found, zero.ID).Error)
+	assert.Equal(t, "", found.Message)
+	assert.Equal(t, 0, found.Level)
 }

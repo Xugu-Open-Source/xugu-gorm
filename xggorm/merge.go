@@ -19,6 +19,9 @@ type MergeOptions struct {
 // MergeCreate inserts or updates rows using Xugu MERGE INTO syntax.
 // GORM v1 has no clause.OnConflict; use this helper for upsert semantics.
 func MergeCreate(db *gorm.DB, value interface{}, opts MergeOptions) error {
+	if db == nil {
+		return fmt.Errorf("xugu merge: database is nil")
+	}
 	if db.Error != nil {
 		return db.Error
 	}
@@ -89,14 +92,8 @@ type MergeConfig struct {
 }
 
 func buildMergeSQL(cfg MergeConfig, quote func(string) string) (string, []interface{}, error) {
-	if len(cfg.Columns) == 0 || len(cfg.Values) == 0 {
-		return "", nil, fmt.Errorf("xugu merge: invalid data")
-	}
-	if len(cfg.Values) > maxMergeBatchRows {
-		return "", nil, fmt.Errorf("xugu merge: batch size %d exceeds limit %d", len(cfg.Values), maxMergeBatchRows)
-	}
-	if len(cfg.ConflictColumns) == 0 {
-		return "", nil, fmt.Errorf("xugu merge requires conflict columns")
+	if err := validateMergeConfig(cfg, quote); err != nil {
+		return "", nil, err
 	}
 
 	var (
@@ -109,6 +106,9 @@ func buildMergeSQL(cfg MergeConfig, quote func(string) string) (string, []interf
 	sql.WriteString(" T USING (")
 
 	for rowIdx, rowValues := range cfg.Values {
+		if len(rowValues) != len(cfg.Columns) {
+			return "", nil, fmt.Errorf("xugu merge: row %d has %d values for %d columns", rowIdx, len(rowValues), len(cfg.Columns))
+		}
 		if rowIdx > 0 {
 			sql.WriteString(" UNION ALL ")
 		}
@@ -164,6 +164,63 @@ func buildMergeSQL(cfg MergeConfig, quote func(string) string) (string, []interf
 	sql.WriteString(")")
 
 	return sql.String(), vars, nil
+}
+
+func validateMergeConfig(cfg MergeConfig, quote func(string) string) error {
+	if quote == nil {
+		return fmt.Errorf("xugu merge: quote function is nil")
+	}
+	if strings.TrimSpace(cfg.Table) == "" {
+		return fmt.Errorf("xugu merge: table is empty")
+	}
+	if len(cfg.Columns) == 0 || len(cfg.Values) == 0 {
+		return fmt.Errorf("xugu merge: invalid data")
+	}
+	if len(cfg.Values) > maxMergeBatchRows {
+		return fmt.Errorf("xugu merge: batch size %d exceeds limit %d", len(cfg.Values), maxMergeBatchRows)
+	}
+	columns, err := validateMergeIdentifiers("column", cfg.Columns, nil)
+	if err != nil {
+		return err
+	}
+	if len(cfg.ConflictColumns) == 0 {
+		return fmt.Errorf("xugu merge requires conflict columns")
+	}
+	if _, err := validateMergeIdentifiers("conflict column", cfg.ConflictColumns, columns); err != nil {
+		return err
+	}
+	if cfg.DoNothing && len(cfg.UpdateColumns) != 0 {
+		return fmt.Errorf("xugu merge: DoNothing cannot be combined with update columns")
+	}
+	if _, err := validateMergeIdentifiers("update column", cfg.UpdateColumns, columns); err != nil {
+		return err
+	}
+	for row, values := range cfg.Values {
+		if len(values) != len(cfg.Columns) {
+			return fmt.Errorf("xugu merge: row %d has %d values for %d columns", row, len(values), len(cfg.Columns))
+		}
+	}
+	return nil
+}
+
+func validateMergeIdentifiers(kind string, identifiers []string, allowed map[string]struct{}) (map[string]struct{}, error) {
+	seen := make(map[string]struct{}, len(identifiers))
+	for _, identifier := range identifiers {
+		if strings.TrimSpace(identifier) == "" {
+			return nil, fmt.Errorf("xugu merge: %s is empty", kind)
+		}
+		key := strings.ToLower(identifier)
+		if _, exists := seen[key]; exists {
+			return nil, fmt.Errorf("xugu merge: duplicate %s %q", kind, identifier)
+		}
+		if allowed != nil {
+			if _, exists := allowed[key]; !exists {
+				return nil, fmt.Errorf("xugu merge: %s %q is not a source column", kind, identifier)
+			}
+		}
+		seen[key] = struct{}{}
+	}
+	return seen, nil
 }
 
 func quoteQualified(quote func(string) string, table, column string) string {

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jinzhu/gorm"
 	_ "gitee.com/XuguDB/go-xugu-driver"
+	"github.com/jinzhu/gorm"
 )
 
 const (
@@ -21,7 +21,8 @@ const (
 	defaultStringSize        = 191
 )
 
-var serverVersionRegexp = regexp.MustCompile(`(\d+\.\d+\.\d+)`)
+var serverVersionRegexp = regexp.MustCompile(`(?:^|[^0-9])(\d+\.\d+(?:\.\d+)?)(?:[^0-9]|$)`)
+var savepointNameRegexp = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // Config holds optional dialect defaults.
 type Config struct {
@@ -62,6 +63,10 @@ func (xugu) BindVar(i int) string {
 }
 
 func (xugu) Quote(key string) string {
+	if key == "" {
+		return "``"
+	}
+
 	var (
 		buf                strings.Builder
 		underQuoted        bool
@@ -120,6 +125,9 @@ func (s *xugu) fieldCanAutoIncrement(field *gorm.StructField) bool {
 }
 
 func (s *xugu) DataTypeOf(field *gorm.StructField) string {
+	if field == nil {
+		panic("invalid nil field for xugu SQL type")
+	}
 	dataValue, sqlType, size, additionalType := gorm.ParseFieldStructForDialect(field, s)
 
 	if _, ok := field.TagSettingsGet("AUTO_INCREMENT"); ok {
@@ -324,12 +332,20 @@ func (s *xugu) normalizeAdditionalType(field *gorm.StructField, additionalType s
 }
 
 func (s xugu) HasIndex(tableName string, indexName string) bool {
+	schema, table := currentSchemaAndTable(tableName)
+	return s.metadataExists("index", `SELECT count(*) FROM all_indexes i JOIN all_tables t ON t.db_id = i.db_id AND t.table_id = i.table_id JOIN all_schemas sc ON sc.db_id = t.db_id AND sc.schema_id = t.schema_id WHERE sc.db_id = (SELECT d.db_id FROM all_databases d WHERE d.db_name = DATABASE() LIMIT 1) AND sc.schema_name = COALESCE(?, CURRENT_SCHEMA()) AND t.table_name = ? AND i.index_name = ?`, schema, table, indexName)
+}
+
+func (s xugu) metadataExists(kind, query string, args ...interface{}) bool {
 	var count int
-	currentDatabase, tableName := currentDatabaseAndTable(&s, tableName)
-	s.db.QueryRow(
-		`SELECT count(*) FROM all_indexes WHERE db_id = (select db_id from all_databases where db_name = ?) AND table_id = (select table_id from all_tables where db_id = (select db_id from all_databases where db_name = ?) and table_name = ?) AND index_name = ?`,
-		currentDatabase, currentDatabase, tableName, indexName,
-	).Scan(&count)
+	if s.db == nil {
+		log.Printf("xugu metadata %s check failed: database is nil", kind)
+		return false
+	}
+	if err := s.db.QueryRow(query, args...).Scan(&count); err != nil {
+		log.Printf("xugu metadata %s check failed: %v", kind, err)
+		return false
+	}
 	return count > 0
 }
 
@@ -347,33 +363,18 @@ func (s xugu) RemoveIndex(tableName string, indexName string) error {
 }
 
 func (s xugu) HasForeignKey(tableName string, foreignKeyName string) bool {
-	var count int
-	currentDatabase, tableName := currentDatabaseAndTable(&s, tableName)
-	s.db.QueryRow(
-		`select count(*) from all_constraints where db_id = (select db_id from all_databases where db_name = ?) and table_id = (select table_id from all_tables where db_id = (select db_id from all_databases where db_name = ?) and table_name = ?) and cons_name = ?`,
-		currentDatabase, currentDatabase, tableName, foreignKeyName,
-	).Scan(&count)
-	return count > 0
+	schema, table := currentSchemaAndTable(tableName)
+	return s.metadataExists("foreign key", `SELECT count(*) FROM all_constraints c JOIN all_tables t ON t.db_id = c.db_id AND t.table_id = c.table_id JOIN all_schemas sc ON sc.db_id = t.db_id AND sc.schema_id = t.schema_id WHERE sc.db_id = (SELECT d.db_id FROM all_databases d WHERE d.db_name = DATABASE() LIMIT 1) AND sc.schema_name = COALESCE(?, CURRENT_SCHEMA()) AND t.table_name = ? AND c.cons_name = ?`, schema, table, foreignKeyName)
 }
 
 func (s xugu) HasTable(tableName string) bool {
-	var count int
-	currentDatabase, tableName := currentDatabaseAndTable(&s, tableName)
-	s.db.QueryRow(
-		`SELECT count(*) FROM all_tables WHERE db_id = (select db_id from all_databases where db_name = ?) AND table_name = ?`,
-		currentDatabase, tableName,
-	).Scan(&count)
-	return count > 0
+	schema, table := currentSchemaAndTable(tableName)
+	return s.metadataExists("table", `SELECT count(*) FROM all_tables t JOIN all_schemas sc ON sc.db_id = t.db_id AND sc.schema_id = t.schema_id WHERE sc.db_id = (SELECT d.db_id FROM all_databases d WHERE d.db_name = DATABASE() LIMIT 1) AND sc.schema_name = COALESCE(?, CURRENT_SCHEMA()) AND t.table_name = ?`, schema, table)
 }
 
 func (s xugu) HasColumn(tableName string, columnName string) bool {
-	var count int
-	currentDatabase, tableName := currentDatabaseAndTable(&s, tableName)
-	s.db.QueryRow(
-		`select count(*) from all_columns where db_id = (select db_id from all_databases where db_name = ?) and table_id = (select table_id from all_tables where db_id = (select db_id from all_databases where db_name = ?) and table_name = ?) and col_name = ?`,
-		currentDatabase, currentDatabase, tableName, columnName,
-	).Scan(&count)
-	return count > 0
+	schema, table := currentSchemaAndTable(tableName)
+	return s.metadataExists("column", `SELECT count(*) FROM all_columns c JOIN all_tables t ON t.db_id = c.db_id AND t.table_id = c.table_id JOIN all_schemas sc ON sc.db_id = t.db_id AND sc.schema_id = t.schema_id WHERE sc.db_id = (SELECT d.db_id FROM all_databases d WHERE d.db_name = DATABASE() LIMIT 1) AND sc.schema_name = COALESCE(?, CURRENT_SCHEMA()) AND t.table_name = ? AND c.col_name = ?`, schema, table, columnName)
 }
 
 func (s xugu) ModifyColumn(tableName string, columnName string, typ string) error {
@@ -416,55 +417,103 @@ func (xugu) NormalizeIndexAndColumn(indexName, columnName string) (string, strin
 	return indexName, columnName
 }
 
-func currentDatabaseAndTable(dialect gorm.Dialect, tableName string) (string, string) {
-	if strings.Contains(tableName, ".") {
-		parts := strings.SplitN(tableName, ".", 2)
+func currentSchemaAndTable(tableName string) (string, string) {
+	parts := strings.Split(tableName, ".")
+	switch len(parts) {
+	case 1:
+		return "", parts[0]
+	case 2:
 		return parts[0], parts[1]
+	default:
+		return parts[len(parts)-2], parts[len(parts)-1]
 	}
-	return dialect.CurrentDatabase(), tableName
 }
 
 func quoteSQLStringLiteral(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
-func parseServerVersion(raw string) string {
-	if m := serverVersionRegexp.FindStringSubmatch(raw); len(m) > 1 {
-		return m[1]
+func parseServerVersion(raw string) (string, error) {
+	match := serverVersionRegexp.FindStringSubmatch(strings.TrimSpace(raw))
+	if len(match) < 2 {
+		return "", fmt.Errorf("xugu server version %q is malformed", raw)
 	}
-	return strings.TrimSpace(raw)
+	parts := strings.Split(match[1], ".")
+	if len(parts) == 2 {
+		parts = append(parts, "0")
+	}
+	for _, part := range parts {
+		if _, err := strconv.ParseUint(part, 10, 32); err != nil {
+			return "", fmt.Errorf("xugu server version %q is malformed: %w", raw, err)
+		}
+	}
+	return strings.Join(parts, "."), nil
 }
 
 // checkVersion reports whether newVersion is newer than or equal to oldVersion.
-func checkVersion(newVersion, oldVersion string) bool {
-	if newVersion == oldVersion {
-		return true
+func checkVersion(newVersion, oldVersion string) (bool, error) {
+	newParts, err := numericVersionParts(newVersion)
+	if err != nil {
+		return false, err
 	}
-	versionTrimmer := regexp.MustCompile(`^(\d+).*$`)
-	newVersions := strings.Split(newVersion, ".")
-	oldVersions := strings.Split(oldVersion, ".")
-	for idx, nv := range newVersions {
-		if len(oldVersions) <= idx {
-			return true
-		}
-		nvi, _ := strconv.Atoi(versionTrimmer.ReplaceAllString(nv, "$1"))
-		ovi, _ := strconv.Atoi(versionTrimmer.ReplaceAllString(oldVersions[idx], "$1"))
-		if nvi == ovi {
-			continue
-		}
-		return nvi > ovi
+	oldParts, err := numericVersionParts(oldVersion)
+	if err != nil {
+		return false, err
 	}
-	return false
+	for index := range newParts {
+		if newParts[index] != oldParts[index] {
+			return newParts[index] > oldParts[index], nil
+		}
+	}
+	return true, nil
+}
+
+func numericVersionParts(version string) ([3]uint64, error) {
+	var result [3]uint64
+	parts := strings.Split(version, ".")
+	if len(parts) < 2 || len(parts) > 3 {
+		return result, fmt.Errorf("xugu version %q must contain two or three numeric segments", version)
+	}
+	for index, part := range parts {
+		if part == "" {
+			return result, fmt.Errorf("xugu version %q contains an empty segment", version)
+		}
+		value, err := strconv.ParseUint(part, 10, 32)
+		if err != nil {
+			return result, fmt.Errorf("xugu version %q is malformed: %w", version, err)
+		}
+		result[index] = value
+	}
+	return result, nil
 }
 
 // SavePoint creates a named savepoint in the current transaction.
 func SavePoint(db *gorm.DB, name string) error {
+	if err := validateSavepointName(name); err != nil {
+		return err
+	}
+	if db == nil {
+		return fmt.Errorf("xugu savepoint database is nil")
+	}
 	return db.Exec("SAVEPOINT " + name).Error
 }
 
 // RollbackTo rolls back to a named savepoint.
 func RollbackTo(db *gorm.DB, name string) error {
+	if err := validateSavepointName(name); err != nil {
+		return err
+	}
+	if db == nil {
+		return fmt.Errorf("xugu savepoint database is nil")
+	}
 	return db.Exec("ROLLBACK TO SAVEPOINT " + name).Error
+}
+
+func validateSavepointName(name string) error {
+	if !savepointNameRegexp.MatchString(name) {
+		return fmt.Errorf("xugu savepoint name %q is invalid", name)
+	}
+	return nil
 }
 
 // WarnIfServerVersionBelowRecommended logs a warning when the server is older than minServerVersion.
@@ -476,8 +525,17 @@ func WarnIfServerVersionBelowRecommended(db *gorm.DB) {
 	if err := db.DB().QueryRow("select version()").Scan(&raw); err != nil {
 		return
 	}
-	version := parseServerVersion(raw)
-	if version != "" && !checkVersion(version, minServerVersion) {
+	version, err := parseServerVersion(raw)
+	if err != nil {
+		log.Printf("xugu server version check failed: %v", err)
+		return
+	}
+	meetsMinimum, err := checkVersion(version, minServerVersion)
+	if err != nil {
+		log.Printf("xugu server version comparison failed: %v", err)
+		return
+	}
+	if !meetsMinimum {
 		log.Printf("xugu server %s is below recommended %s", version, minServerVersion)
 	}
 }

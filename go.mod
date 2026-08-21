@@ -4,6 +4,7 @@ go 1.20
 
 require (
 	gitee.com/XuguDB/go-xugu-driver v1.0.12
+	github.com/DATA-DOG/go-sqlmock v1.5.2
 	github.com/jinzhu/gorm v1.9.10
 	github.com/stretchr/testify v1.9.0
 )

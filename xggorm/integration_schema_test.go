@@ -15,7 +15,7 @@ func TestIntegration_HasTable(t *testing.T) {
 	require.False(t, db.HasTable(&schemaProbeModel{}))
 	setupTable(t, db, &schemaProbeModel{})
 	assert.True(t, db.HasTable(&schemaProbeModel{}))
-	assert.True(t, db.HasTable("xggorm_v1910_schema_probe"))
+	assert.True(t, db.HasTable(integrationTable("schema_probe")))
 }
 
 func TestIntegration_HasColumn(t *testing.T) {
@@ -56,4 +56,23 @@ func TestIntegration_HasIndex_UniqueIndexFromTag(t *testing.T) {
 		}
 	}
 	assert.True(t, found, "sku should have unique_index tag")
+}
+
+func TestIntegration_AddAndRemoveForeignKey(t *testing.T) {
+	db := openTestDB(t)
+	setupTable(t, db, &QueryTestUser{})
+	setupTable(t, db, &QueryTestOrder{})
+
+	usersTable := QueryTestUser{}.TableName()
+	ordersTable := QueryTestOrder{}.TableName()
+	foreignKeyDest := usersTable + "(id)"
+	foreignKeyName := db.NewScope(&QueryTestOrder{}).Dialect().BuildKeyName(ordersTable, "user_id", foreignKeyDest, "foreign")
+	require.NoError(t, db.Model(&QueryTestOrder{}).AddForeignKey("user_id", foreignKeyDest, "RESTRICT", "RESTRICT").Error)
+	assert.True(t, db.NewScope(&QueryTestOrder{}).Dialect().HasForeignKey(ordersTable, foreignKeyName))
+
+	invalidOrder := QueryTestOrder{UserID: 999999, Amount: 1}
+	assert.Error(t, db.LogMode(false).Create(&invalidOrder).Error)
+
+	require.NoError(t, db.Model(&QueryTestOrder{}).RemoveForeignKey("user_id", foreignKeyDest).Error)
+	assert.False(t, db.NewScope(&QueryTestOrder{}).Dialect().HasForeignKey(ordersTable, foreignKeyName))
 }

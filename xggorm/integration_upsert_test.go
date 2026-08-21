@@ -103,3 +103,19 @@ func TestIntegration_MergeCreate_InTransaction(t *testing.T) {
 	require.NoError(t, db.Where("sku = ?", "SKU-TX-001").First(&found).Error)
 	assert.Equal(t, 3, found.Stock)
 }
+
+func TestIntegration_MergeCreate_InvalidConflictColumn(t *testing.T) {
+	db := openTestDB(t)
+	setupTable(t, db, &mergeTestProduct{})
+
+	product := mergeTestProduct{SKU: "SKU-INVALID-CONFLICT", Stock: 1, Price: 1.0}
+	err := MergeCreate(db.LogMode(false), &product, MergeOptions{
+		ConflictColumns: []string{"missing_column"},
+		UpdateColumns:   []string{"stock"},
+	})
+	assert.Error(t, err)
+
+	var count int
+	require.NoError(t, db.Model(&mergeTestProduct{}).Where("sku = ?", product.SKU).Count(&count).Error)
+	assert.Equal(t, 0, count)
+}

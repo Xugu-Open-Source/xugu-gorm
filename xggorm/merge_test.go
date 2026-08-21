@@ -83,9 +83,73 @@ func TestBuildMergeSQL_BatchLimit(t *testing.T) {
 	assert.Contains(t, err.Error(), "batch size")
 }
 
-func TestCurrentDatabaseAndTable(t *testing.T) {
-	d := newTestDialect()
-	db, table := currentDatabaseAndTable(d, "SYSTEM.users")
-	assert.Equal(t, "SYSTEM", db)
-	assert.Equal(t, "users", table)
+func TestBuildMergeSQL_RowLengthMismatch(t *testing.T) {
+	_, _, err := buildMergeSQL(MergeConfig{
+		Table:           "users",
+		Columns:         []string{"id", "name"},
+		Values:          [][]interface{}{{int64(1)}},
+		ConflictColumns: []string{"id"},
+	}, newTestDialect().Quote)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "has 1 values for 2 columns")
+}
+
+func TestBuildMergeSQL_RejectsInvalidConfiguration(t *testing.T) {
+	base := MergeConfig{
+		Table:           "users",
+		Columns:         []string{"id", "name"},
+		Values:          [][]interface{}{{1, "alice"}},
+		ConflictColumns: []string{"id"},
+		UpdateColumns:   []string{"name"},
+	}
+	cases := []struct {
+		name   string
+		mutate func(*MergeConfig)
+		quote  func(string) string
+	}{
+		{"nil quote", func(*MergeConfig) {}, nil},
+		{"empty table", func(cfg *MergeConfig) { cfg.Table = " " }, newTestDialect().Quote},
+		{"empty source column", func(cfg *MergeConfig) { cfg.Columns[1] = "" }, newTestDialect().Quote},
+		{"duplicate source column", func(cfg *MergeConfig) { cfg.Columns[1] = "ID" }, newTestDialect().Quote},
+		{"missing conflict source", func(cfg *MergeConfig) { cfg.ConflictColumns = []string{"missing"} }, newTestDialect().Quote},
+		{"duplicate conflict column", func(cfg *MergeConfig) { cfg.ConflictColumns = []string{"id", "ID"} }, newTestDialect().Quote},
+		{"missing update source", func(cfg *MergeConfig) { cfg.UpdateColumns = []string{"missing"} }, newTestDialect().Quote},
+		{"duplicate update column", func(cfg *MergeConfig) { cfg.UpdateColumns = []string{"name", "NAME"} }, newTestDialect().Quote},
+		{"contradictory do nothing", func(cfg *MergeConfig) { cfg.DoNothing = true }, newTestDialect().Quote},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := base
+			cfg.Columns = append([]string(nil), base.Columns...)
+			cfg.ConflictColumns = append([]string(nil), base.ConflictColumns...)
+			cfg.UpdateColumns = append([]string(nil), base.UpdateColumns...)
+			tc.mutate(&cfg)
+			sql, vars, err := buildMergeSQL(cfg, tc.quote)
+			assert.Error(t, err)
+			assert.Empty(t, sql)
+			assert.Nil(t, vars)
+		})
+	}
+}
+
+func TestMergeCreate_NilDatabase(t *testing.T) {
+	err := MergeCreate(nil, struct{}{}, MergeOptions{ConflictColumns: []string{"id"}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "database is nil")
+}
+
+func TestCurrentSchemaAndTable(t *testing.T) {
+	for _, tc := range []struct {
+		qualified string
+		schema    string
+		table     string
+	}{
+		{"users", "", "users"},
+		{"APP.users", "APP", "users"},
+		{"SYSTEM.APP.users", "APP", "users"},
+	} {
+		schema, table := currentSchemaAndTable(tc.qualified)
+		assert.Equal(t, tc.schema, schema)
+		assert.Equal(t, tc.table, table)
+	}
 }

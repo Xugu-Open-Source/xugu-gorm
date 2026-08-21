@@ -80,7 +80,7 @@ func TestIntegration_AddAndRemoveIndex(t *testing.T) {
 	db := openTestDB(t)
 	setupTable(t, db, &indexProbeModel{})
 
-	const indexName = "idx_xggorm_v1910_email"
+	indexName := integrationTable("idx_email")
 	scope := db.NewScope(&indexProbeModel{})
 
 	require.NoError(t, db.Model(&indexProbeModel{}).AddIndex(indexName, "email").Error)
