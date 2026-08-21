@@ -16,6 +16,11 @@ func TestExactCandidateBlackBoxScriptContract(t *testing.T) {
 
 	assert.Contains(t, script, `XUGU_GORM_CANDIDATE_SHA`)
 	assert.Contains(t, script, `GOWORK=off GONOSUMDB="$module"`)
+	assert.Contains(t, script, `artifact_sha256="$(sha256sum`)
+	assert.Contains(t, script, `candidate_artifact_sha256=%s`)
+	assert.NotContains(t, script, `resolved_sum`)
+	assert.Contains(t, script, `go mod download "$module@$version"`)
+	assert.Contains(t, script, `go list -m -json "$module@$version"`)
 	assert.Contains(t, script, `':(exclude)tests/blackbox'`)
 	assert.NotContains(t, script, "GOSUMDB=off")
 	assert.NotContains(t, script, "XUGU_GORM_VERSION")

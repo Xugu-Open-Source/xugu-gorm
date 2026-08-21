@@ -54,5 +54,5 @@ export XUGU_TEST_DSN="<Xugu DSN>"
 可使用 `scripts/test-unit.ps1` 或 `scripts/test-unit.sh` 运行离线套件，使用
 `scripts/test-integration.ps1` 或 `scripts/test-integration.sh` 运行真库套件，使用
 `scripts/test-blackbox.ps1` 或 `scripts/test-blackbox.sh` 运行独立消费者套件。
-黑盒脚本要求 `XUGU_GORM_CANDIDATE_SHA` 为当前仓库中完整的 40 位 commit SHA，从该提交构造临时 Go module proxy，并通过 `go list -m -json` 校验解析的 pseudo-version 和 module sum。消费者模块拒绝 `replace`，所有命令强制 `GOWORK=off`，因此不会引用当前工作树源码。由于本地候选 pseudo-version 不存在于公共 checksum database，脚本仅为 `github.com/Xugu-Open-Source/xugu-gorm` 设置进程级 `GONOSUMDB`；其他依赖仍使用正常的 sumdb 校验，禁止全局或脚本级 `GOSUMDB=off`。未设置 `XUGU_TEST_DSN` 时只编译，设置后会执行真库用例。`scripts/test-all.*` 运行三层真库套件。缺少真库 DSN 的结果是 BLOCKED/UNTESTED，不是 PASS。
+黑盒脚本要求 `XUGU_GORM_CANDIDATE_SHA` 为当前仓库中完整的 40 位 commit SHA，从该提交构造临时 Go module proxy，并通过 `go list -m -json` 严格校验解析的 pseudo-version，同时输出候选 module zip 的 SHA-256 artifact digest。消费者模块拒绝 `replace`，所有命令强制 `GOWORK=off`，因此不会引用当前工作树源码。由于本地候选 pseudo-version 不存在于公共 checksum database，脚本仅为 `github.com/Xugu-Open-Source/xugu-gorm` 设置进程级 `GONOSUMDB`；其他依赖仍使用正常的 sumdb 校验，禁止全局或脚本级 `GOSUMDB=off`。未设置 `XUGU_TEST_DSN` 时只编译，设置后会执行真库用例。`scripts/test-all.*` 运行三层真库套件。缺少真库 DSN 的结果是 BLOCKED/UNTESTED，不是 PASS。
 完整、证据边界明确的支持状态见 [SUPPORT_MATRIX.md](./SUPPORT_MATRIX.md)。

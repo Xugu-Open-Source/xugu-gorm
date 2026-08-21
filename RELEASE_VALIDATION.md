@@ -7,8 +7,8 @@ A XuGu GORM v1.9.10 baseline is releasable only when all three test layers pass 
    `scripts/test-integration.ps1` or `scripts/test-integration.sh` twice.
 3. Set `XUGU_GORM_CANDIDATE_SHA` to the full 40-character candidate commit and run
    `scripts/test-blackbox.ps1` or `scripts/test-blackbox.sh`. The gate builds a
-   temporary module proxy from that commit and records the resolved pseudo-version
-   and module sum from `go list -m -json`.
+   temporary module proxy, strictly verifies the resolved pseudo-version through
+   `go list -m -json`, and records the candidate module zip SHA-256 digest.
 4. Update `SUPPORT_MATRIX.md` with the exact framework, driver, server, mode,
    date, commands, and outcomes. Do not mark a combination verified without
    its recorded command result.

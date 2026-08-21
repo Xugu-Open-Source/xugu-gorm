@@ -31,6 +31,7 @@ printf '%s' "$version" > "$proxy/list"
 printf '{"Version":"%s","Time":"%s"}\n' "$version" "$(git -C "$root" show -s --format=%cI "$resolved_sha")" > "$proxy/$version.info"
 git -C "$root" show "$resolved_sha:go.mod" > "$proxy/$version.mod"
 git -C "$root" archive --format=zip --prefix="$module@$version/" "$resolved_sha" -- . ':(exclude)tests/blackbox' > "$proxy/$version.zip"
+artifact_sha256="$(sha256sum "$proxy/$version.zip" | awk '{print $1}')"
 cp -R "$root/tests/blackbox/." "$consumer/"
 cd "$consumer"
 
@@ -44,14 +45,14 @@ if grep -Eq '^replace ' go.mod; then
 fi
 GOWORK=off GONOSUMDB="$module" GOPROXY="$proxy_url,${GOPROXY:-https://proxy.golang.org,direct}" go mod edit -require="$module@$version"
 GOWORK=off GONOSUMDB="$module" GOPROXY="$proxy_url,${GOPROXY:-https://proxy.golang.org,direct}" go mod tidy
-module_json="$(GOWORK=off GONOSUMDB="$module" GOPROXY="$proxy_url,${GOPROXY:-https://proxy.golang.org,direct}" go list -m -json "$module")"
+GOWORK=off GONOSUMDB="$module" GOPROXY="$proxy_url,${GOPROXY:-https://proxy.golang.org,direct}" go mod download "$module@$version"
+module_json="$(GOWORK=off GONOSUMDB="$module" GOPROXY="$proxy_url,${GOPROXY:-https://proxy.golang.org,direct}" go list -m -json "$module@$version")"
 resolved_version="$(printf '%s\n' "$module_json" | awk -F'"' '/"Version"/ {print $4; exit}')"
-resolved_sum="$(printf '%s\n' "$module_json" | awk -F'"' '/"Sum"/ {print $4; exit}')"
-if [[ "$resolved_version" != "$version" || -z "$resolved_sum" ]]; then
-	echo "resolved module identity mismatch: version=$resolved_version sum=$resolved_sum" >&2
+if [[ "$resolved_version" != "$version" || ! "$artifact_sha256" =~ ^[0-9a-f]{64}$ ]]; then
+	echo "resolved candidate identity mismatch: version=$resolved_version artifact_sha256=$artifact_sha256" >&2
 	exit 1
 fi
-printf 'candidate_sha=%s\nresolved_version=%s\nresolved_sum=%s\n' "$resolved_sha" "$resolved_version" "$resolved_sum"
+printf 'candidate_sha=%s\nresolved_version=%s\ncandidate_artifact_sha256=%s\n' "$resolved_sha" "$resolved_version" "$artifact_sha256"
 if [[ -n "${XUGU_TEST_DSN:-}" ]]; then
 	GOWORK=off GONOSUMDB="$module" GOPROXY="$proxy_url,${GOPROXY:-https://proxy.golang.org,direct}" go test . -count=1 -v
 else
