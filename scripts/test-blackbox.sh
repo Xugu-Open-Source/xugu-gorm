@@ -30,7 +30,7 @@ mkdir -p "$proxy" "$consumer"
 printf '%s' "$version" > "$proxy/list"
 printf '{"Version":"%s","Time":"%s"}\n' "$version" "$(git -C "$root" show -s --format=%cI "$resolved_sha")" > "$proxy/$version.info"
 git -C "$root" show "$resolved_sha:go.mod" > "$proxy/$version.mod"
-git -C "$root" archive --format=zip --prefix="$module@$version/" "$resolved_sha" > "$proxy/$version.zip"
+git -C "$root" archive --format=zip --prefix="$module@$version/" "$resolved_sha" -- . ':(exclude)tests/blackbox' > "$proxy/$version.zip"
 cp -R "$root/tests/blackbox/." "$consumer/"
 cd "$consumer"
 

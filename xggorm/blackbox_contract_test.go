@@ -16,6 +16,7 @@ func TestExactCandidateBlackBoxScriptContract(t *testing.T) {
 
 	assert.Contains(t, script, `XUGU_GORM_CANDIDATE_SHA`)
 	assert.Contains(t, script, `GOWORK=off GONOSUMDB="$module"`)
+	assert.Contains(t, script, `':(exclude)tests/blackbox'`)
 	assert.NotContains(t, script, "GOSUMDB=off")
 	assert.NotContains(t, script, "XUGU_GORM_VERSION")
 	assert.NotContains(t, workflow, "default: v1.9.10-xugu")
