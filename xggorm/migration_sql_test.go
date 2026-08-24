@@ -29,8 +29,8 @@ func metadataContractCases() []struct {
 	}{
 		{"table", `SELECT count(*) FROM all_tables t JOIN all_schemas sc ON sc.db_id = t.db_id AND sc.schema_id = t.schema_id WHERE sc.db_id = (SELECT d.db_id FROM all_databases d WHERE d.db_name = DATABASE() LIMIT 1) AND sc.schema_name = COALESCE(?, CURRENT_SCHEMA()) AND t.table_name = ?`, []driver.Value{"APP", "users"}, func(d *xugu) bool { return d.HasTable("APP.users") }},
 		{"column", `SELECT count(*) FROM all_columns c JOIN all_tables t ON t.db_id = c.db_id AND t.table_id = c.table_id JOIN all_schemas sc ON sc.db_id = t.db_id AND sc.schema_id = t.schema_id WHERE sc.db_id = (SELECT d.db_id FROM all_databases d WHERE d.db_name = DATABASE() LIMIT 1) AND sc.schema_name = COALESCE(?, CURRENT_SCHEMA()) AND t.table_name = ? AND c.col_name = ?`, []driver.Value{"APP", "users", "email"}, func(d *xugu) bool { return d.HasColumn("APP.users", "email") }},
-		{"index", `SELECT count(*) FROM all_indexes i JOIN all_tables t ON t.db_id = i.db_id AND t.table_id = i.table_id JOIN all_schemas sc ON sc.db_id = t.db_id AND sc.schema_id = t.schema_id WHERE sc.db_id = (SELECT d.db_id FROM all_databases d WHERE d.db_name = DATABASE() LIMIT 1) AND sc.schema_name = COALESCE(?, CURRENT_SCHEMA()) AND t.table_name = ? AND i.index_name = ?`, []driver.Value{"APP", "users", "idx_users_email"}, func(d *xugu) bool { return d.HasIndex("APP.users", "idx_users_email") }},
-		{"foreign key", `SELECT count(*) FROM all_constraints c JOIN all_tables t ON t.db_id = c.db_id AND t.table_id = c.table_id JOIN all_schemas sc ON sc.db_id = t.db_id AND sc.schema_id = t.schema_id WHERE sc.db_id = (SELECT d.db_id FROM all_databases d WHERE d.db_name = DATABASE() LIMIT 1) AND sc.schema_name = COALESCE(?, CURRENT_SCHEMA()) AND t.table_name = ? AND c.cons_name = ?`, []driver.Value{"APP", "users", "fk_users_role"}, func(d *xugu) bool { return d.HasForeignKey("APP.users", "fk_users_role") }},
+		{"index", `SELECT count(*) FROM all_indexes i JOIN all_tables t ON t.db_id = i.db_id AND t.table_id = i.table_id JOIN all_schemas sc ON sc.db_id = t.db_id AND sc.schema_id = t.schema_id WHERE sc.db_id = (SELECT d.db_id FROM all_databases d WHERE d.db_name = DATABASE() LIMIT 1) AND sc.schema_name = COALESCE(?, CURRENT_SCHEMA()) AND t.table_name = ? AND UPPER(i.index_name) = UPPER(?)`, []driver.Value{"APP", "users", "idx_users_email"}, func(d *xugu) bool { return d.HasIndex("APP.users", "idx_users_email") }},
+		{"foreign key", `SELECT count(*) FROM all_constraints c JOIN all_tables t ON t.db_id = c.db_id AND t.table_id = c.table_id JOIN all_schemas sc ON sc.db_id = t.db_id AND sc.schema_id = t.schema_id WHERE sc.db_id = (SELECT d.db_id FROM all_databases d WHERE d.db_name = DATABASE() LIMIT 1) AND sc.schema_name = COALESCE(?, CURRENT_SCHEMA()) AND t.table_name = ? AND UPPER(c.cons_name) = UPPER(?)`, []driver.Value{"APP", "users", "fk_users_role"}, func(d *xugu) bool { return d.HasForeignKey("APP.users", "fk_users_role") }},
 	}
 }
 
@@ -75,13 +75,13 @@ func TestMetadataChecksBindNullSchemaForUnqualifiedTables(t *testing.T) {
 			name:  "index",
 			args:  []driver.Value{nil, "users", "idx_users_email"},
 			call:  func(d *xugu) bool { return d.HasIndex("users", "idx_users_email") },
-			query: `SELECT count(*) FROM all_indexes i JOIN all_tables t ON t.db_id = i.db_id AND t.table_id = i.table_id JOIN all_schemas sc ON sc.db_id = t.db_id AND sc.schema_id = t.schema_id WHERE sc.db_id = (SELECT d.db_id FROM all_databases d WHERE d.db_name = DATABASE() LIMIT 1) AND sc.schema_name = COALESCE(?, CURRENT_SCHEMA()) AND t.table_name = ? AND i.index_name = ?`,
+			query: `SELECT count(*) FROM all_indexes i JOIN all_tables t ON t.db_id = i.db_id AND t.table_id = i.table_id JOIN all_schemas sc ON sc.db_id = t.db_id AND sc.schema_id = t.schema_id WHERE sc.db_id = (SELECT d.db_id FROM all_databases d WHERE d.db_name = DATABASE() LIMIT 1) AND sc.schema_name = COALESCE(?, CURRENT_SCHEMA()) AND t.table_name = ? AND UPPER(i.index_name) = UPPER(?)`,
 		},
 		{
 			name:  "foreign key",
 			args:  []driver.Value{nil, "users", "fk_users_role"},
 			call:  func(d *xugu) bool { return d.HasForeignKey("users", "fk_users_role") },
-			query: `SELECT count(*) FROM all_constraints c JOIN all_tables t ON t.db_id = c.db_id AND t.table_id = c.table_id JOIN all_schemas sc ON sc.db_id = t.db_id AND sc.schema_id = t.schema_id WHERE sc.db_id = (SELECT d.db_id FROM all_databases d WHERE d.db_name = DATABASE() LIMIT 1) AND sc.schema_name = COALESCE(?, CURRENT_SCHEMA()) AND t.table_name = ? AND c.cons_name = ?`,
+			query: `SELECT count(*) FROM all_constraints c JOIN all_tables t ON t.db_id = c.db_id AND t.table_id = c.table_id JOIN all_schemas sc ON sc.db_id = t.db_id AND sc.schema_id = t.schema_id WHERE sc.db_id = (SELECT d.db_id FROM all_databases d WHERE d.db_name = DATABASE() LIMIT 1) AND sc.schema_name = COALESCE(?, CURRENT_SCHEMA()) AND t.table_name = ? AND UPPER(c.cons_name) = UPPER(?)`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

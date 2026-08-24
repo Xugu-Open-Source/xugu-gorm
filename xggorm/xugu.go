@@ -331,9 +331,12 @@ func (s *xugu) normalizeAdditionalType(field *gorm.StructField, additionalType s
 	return strings.Join(out, " ")
 }
 
+// gorm v1 emits index and constraint names unquoted, and XuGu folds unquoted
+// identifiers to upper case in the catalog. Compare index and constraint names
+// case-insensitively so lookups by the original mixed-case name still match.
 func (s xugu) HasIndex(tableName string, indexName string) bool {
 	schema, table := currentSchemaAndTable(tableName)
-	return s.metadataExists("index", `SELECT count(*) FROM all_indexes i JOIN all_tables t ON t.db_id = i.db_id AND t.table_id = i.table_id JOIN all_schemas sc ON sc.db_id = t.db_id AND sc.schema_id = t.schema_id WHERE sc.db_id = (SELECT d.db_id FROM all_databases d WHERE d.db_name = DATABASE() LIMIT 1) AND sc.schema_name = COALESCE(?, CURRENT_SCHEMA()) AND t.table_name = ? AND i.index_name = ?`, schema, table, indexName)
+	return s.metadataExists("index", `SELECT count(*) FROM all_indexes i JOIN all_tables t ON t.db_id = i.db_id AND t.table_id = i.table_id JOIN all_schemas sc ON sc.db_id = t.db_id AND sc.schema_id = t.schema_id WHERE sc.db_id = (SELECT d.db_id FROM all_databases d WHERE d.db_name = DATABASE() LIMIT 1) AND sc.schema_name = COALESCE(?, CURRENT_SCHEMA()) AND t.table_name = ? AND UPPER(i.index_name) = UPPER(?)`, schema, table, indexName)
 }
 
 func (s xugu) metadataExists(kind, query string, args ...interface{}) bool {
@@ -364,7 +367,7 @@ func (s xugu) RemoveIndex(tableName string, indexName string) error {
 
 func (s xugu) HasForeignKey(tableName string, foreignKeyName string) bool {
 	schema, table := currentSchemaAndTable(tableName)
-	return s.metadataExists("foreign key", `SELECT count(*) FROM all_constraints c JOIN all_tables t ON t.db_id = c.db_id AND t.table_id = c.table_id JOIN all_schemas sc ON sc.db_id = t.db_id AND sc.schema_id = t.schema_id WHERE sc.db_id = (SELECT d.db_id FROM all_databases d WHERE d.db_name = DATABASE() LIMIT 1) AND sc.schema_name = COALESCE(?, CURRENT_SCHEMA()) AND t.table_name = ? AND c.cons_name = ?`, schema, table, foreignKeyName)
+	return s.metadataExists("foreign key", `SELECT count(*) FROM all_constraints c JOIN all_tables t ON t.db_id = c.db_id AND t.table_id = c.table_id JOIN all_schemas sc ON sc.db_id = t.db_id AND sc.schema_id = t.schema_id WHERE sc.db_id = (SELECT d.db_id FROM all_databases d WHERE d.db_name = DATABASE() LIMIT 1) AND sc.schema_name = COALESCE(?, CURRENT_SCHEMA()) AND t.table_name = ? AND UPPER(c.cons_name) = UPPER(?)`, schema, table, foreignKeyName)
 }
 
 func (s xugu) HasTable(tableName string) bool {
