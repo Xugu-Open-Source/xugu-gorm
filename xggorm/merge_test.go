@@ -141,10 +141,10 @@ func TestMergeCreate_NilDatabase(t *testing.T) {
 func TestCurrentSchemaAndTable(t *testing.T) {
 	for _, tc := range []struct {
 		qualified string
-		schema    string
+		schema    interface{}
 		table     string
 	}{
-		{"users", "", "users"},
+		{"users", nil, "users"},
 		{"APP.users", "APP", "users"},
 		{"SYSTEM.APP.users", "APP", "users"},
 	} {

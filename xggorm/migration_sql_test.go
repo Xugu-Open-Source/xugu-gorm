@@ -45,6 +45,54 @@ func TestMetadataChecksSQLContracts(t *testing.T) {
 	}
 }
 
+// TestMetadataChecksBindNullSchemaForUnqualifiedTables is a regression test:
+// unqualified table names must bind a NULL schema parameter so the metadata
+// predicate `sc.schema_name = COALESCE(?, CURRENT_SCHEMA())` falls back to the
+// session schema. Binding an empty string instead made COALESCE return an
+// empty string (not NULL), so the predicate never matched and every
+// unqualified HasTable/HasColumn/HasIndex/HasForeignKey check was permanently
+// false (live failure: AutoMigrate E9016 re-creates, DropTableIfExists skips).
+func TestMetadataChecksBindNullSchemaForUnqualifiedTables(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		args  []driver.Value
+		call  func(*xugu) bool
+		query string
+	}{
+		{
+			name:  "table",
+			args:  []driver.Value{nil, "users"},
+			call:  func(d *xugu) bool { return d.HasTable("users") },
+			query: `SELECT count(*) FROM all_tables t JOIN all_schemas sc ON sc.db_id = t.db_id AND sc.schema_id = t.schema_id WHERE sc.db_id = (SELECT d.db_id FROM all_databases d WHERE d.db_name = DATABASE() LIMIT 1) AND sc.schema_name = COALESCE(?, CURRENT_SCHEMA()) AND t.table_name = ?`,
+		},
+		{
+			name:  "column",
+			args:  []driver.Value{nil, "users", "email"},
+			call:  func(d *xugu) bool { return d.HasColumn("users", "email") },
+			query: `SELECT count(*) FROM all_columns c JOIN all_tables t ON t.db_id = c.db_id AND t.table_id = c.table_id JOIN all_schemas sc ON sc.db_id = t.db_id AND sc.schema_id = t.schema_id WHERE sc.db_id = (SELECT d.db_id FROM all_databases d WHERE d.db_name = DATABASE() LIMIT 1) AND sc.schema_name = COALESCE(?, CURRENT_SCHEMA()) AND t.table_name = ? AND c.col_name = ?`,
+		},
+		{
+			name:  "index",
+			args:  []driver.Value{nil, "users", "idx_users_email"},
+			call:  func(d *xugu) bool { return d.HasIndex("users", "idx_users_email") },
+			query: `SELECT count(*) FROM all_indexes i JOIN all_tables t ON t.db_id = i.db_id AND t.table_id = i.table_id JOIN all_schemas sc ON sc.db_id = t.db_id AND sc.schema_id = t.schema_id WHERE sc.db_id = (SELECT d.db_id FROM all_databases d WHERE d.db_name = DATABASE() LIMIT 1) AND sc.schema_name = COALESCE(?, CURRENT_SCHEMA()) AND t.table_name = ? AND i.index_name = ?`,
+		},
+		{
+			name:  "foreign key",
+			args:  []driver.Value{nil, "users", "fk_users_role"},
+			call:  func(d *xugu) bool { return d.HasForeignKey("users", "fk_users_role") },
+			query: `SELECT count(*) FROM all_constraints c JOIN all_tables t ON t.db_id = c.db_id AND t.table_id = c.table_id JOIN all_schemas sc ON sc.db_id = t.db_id AND sc.schema_id = t.schema_id WHERE sc.db_id = (SELECT d.db_id FROM all_databases d WHERE d.db_name = DATABASE() LIMIT 1) AND sc.schema_name = COALESCE(?, CURRENT_SCHEMA()) AND t.table_name = ? AND c.cons_name = ?`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dialect, mock := newSQLMockDialect(t)
+			mock.ExpectQuery(exactSQL(tc.query)).WithArgs(tc.args...).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+			assert.True(t, tc.call(dialect))
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
 func TestMetadataChecksDistinguishMissingObjectsFromDiagnosticErrors(t *testing.T) {
 	for _, tc := range metadataContractCases() {
 		t.Run(tc.name+" missing", func(t *testing.T) {

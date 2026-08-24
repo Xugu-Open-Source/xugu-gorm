@@ -417,11 +417,15 @@ func (xugu) NormalizeIndexAndColumn(indexName, columnName string) (string, strin
 	return indexName, columnName
 }
 
-func currentSchemaAndTable(tableName string) (string, string) {
+// currentSchemaAndTable splits a qualified table name. Unqualified names yield
+// a nil schema so metadata SQL of the form COALESCE(?, CURRENT_SCHEMA()) falls
+// back to the session's current schema; an empty-string binding is not NULL
+// and would make the schema_name predicate never match.
+func currentSchemaAndTable(tableName string) (interface{}, string) {
 	parts := strings.Split(tableName, ".")
 	switch len(parts) {
 	case 1:
-		return "", parts[0]
+		return nil, parts[0]
 	case 2:
 		return parts[0], parts[1]
 	default:
